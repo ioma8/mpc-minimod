@@ -96,7 +96,7 @@ chmod 755 build/pkg/autorun/autorun.sh
     printf '%s' 'f7bed1c9-7e90-4731-9194-c996666b4331'
 } | shasum -a 256 | awk '{printf "%s", $1}' > build/pkg/autorun/autorun.check
 rm -f build/minimod-dictation.zip
-(cd build/pkg && zip -qr ../minimod-dictation.zip autorun)
+(cd build/pkg && zip -qr ../minimod-dictation.zip autorun.sh autorun)
 if [ -f build/minimod-standard.zip ]; then
     mv build/minimod-standard.zip build/minimod.zip
 else
@@ -150,7 +150,7 @@ chmod 755 build/pkg/autorun/autorun.sh
     printf '%s' 'f7bed1c9-7e90-4731-9194-c996666b4331'
 } | shasum -a 256 | awk '{printf "%s", $1}' > build/pkg/autorun/autorun.check
 rm -f build/minimod-dictation-rknn.zip
-(cd build/pkg && zip -qr ../minimod-dictation-rknn.zip autorun)
+(cd build/pkg && zip -qr ../minimod-dictation-rknn.zip autorun.sh autorun)
 if [ -f build/minimod-standard.zip ]; then
     mv build/minimod-standard.zip build/minimod.zip
 else
