@@ -81,7 +81,9 @@ pub(crate) fn apply_action(action: Action, event: ButtonEvent, last_pad: i32) ->
                 crate::jobflow::menu_activate(&event.bytes, last_pad, event.surface);
             }
             Action::Shift(on) => {
-                if !on {
+                // A new SHIFT press starts the cycle at 3%, even if the previous
+                // release was missed; a held SHIFT still cycles on each STOP.
+                if on {
                     state.trim_step = 0;
                 }
                 crate::menu::filter_text();

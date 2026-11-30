@@ -49,7 +49,7 @@ static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
 static SAMPLE_RECORD_KEY_OWNED: AtomicBool = AtomicBool::new(false);
 static PENDING: AtomicPtr<c_char> = AtomicPtr::new(std::ptr::null_mut());
 /// Where the Save screen's editor pointer can sit, across firmware builds.
-const PROJECT_SAVE_EDITOR_SCAN: core::ops::Range<usize> = 0x400..0x2000;
+const PROJECT_SAVE_EDITOR_SCAN: core::ops::Range<usize> = 0x800..0x1400;
 const PROJECT_SAVE_EDITOR_STEP: usize = 0x8;
 
 #[cfg(feature = "dictation")]
@@ -105,6 +105,19 @@ pub(crate) fn observe_paint(component: usize) {
 
 /// Handle dictation controls while the native Save Project dialog is open.
 pub(crate) fn on_button(event: &ButtonEvent) -> bool {
+    // The app reports the dialog closing through its buttons, but if the
+    // editor object went away while the latch is set (a path the mod does not
+    // see), clear it so the next SAMPLE RECORD belongs to the app again.
+    if SAVE_SCREEN.load(Ordering::Acquire) {
+        let editor = EDITOR.load(Ordering::Acquire);
+        if editor != 0
+            && mpc_sample_sdk::image::read_pointer(editor)
+                != Some(mpc_sample_sdk::text_editor_vtable())
+        {
+            close_screen();
+        }
+    }
+
     if !event.pressed {
         return event.code == button::SAMPLE_RECORD
             && SAMPLE_RECORD_KEY_OWNED.swap(false, Ordering::AcqRel);
@@ -341,6 +354,9 @@ fn capture(generation: usize) -> Result<Vec<f32>, String> {
     let count = PCM_FRAMES.load(Ordering::Acquire).min(MAX_SOURCE_FRAMES);
     STOP_REQUESTED.store(false, Ordering::Release);
     let source_rate = PCM_RATE.load(Ordering::Acquire).max(1);
+    // The capture is frozen (no writer, session still active); the copy does
+    // not need the session lock and must not block the UI thread's next start.
+    drop(session);
     if count < source_rate / 2 {
         return Err("recording was too short".to_owned());
     }
@@ -348,7 +364,6 @@ fn capture(generation: usize) -> Result<Vec<f32>, String> {
         .iter()
         .map(|sample| f32::from(sample.load(Ordering::Acquire)) / 32768.0)
         .collect();
-    drop(session);
     let output_len = count * RATE as usize / source_rate;
     let audio: Vec<f32> = (0..output_len)
         .map(|index| {
