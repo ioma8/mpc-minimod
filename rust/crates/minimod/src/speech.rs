@@ -48,9 +48,9 @@ static ERROR: AtomicBool = AtomicBool::new(false);
 static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
 static SAMPLE_RECORD_KEY_OWNED: AtomicBool = AtomicBool::new(false);
 static PENDING: AtomicPtr<c_char> = AtomicPtr::new(std::ptr::null_mut());
-const PROJECT_SAVE_SCREEN_VTABLE: usize = 0x6e1faa0;
-const PROJECT_SAVE_EDITOR_OFFSET: usize = 0xac0;
-const TEXT_EDITOR_VTABLE: usize = 0x6e18e20;
+/// Where the Save screen's editor pointer can sit, across firmware builds.
+const PROJECT_SAVE_EDITOR_SCAN: core::ops::Range<usize> = 0x400..0x2000;
+const PROJECT_SAVE_EDITOR_STEP: usize = 0x8;
 
 #[cfg(feature = "dictation")]
 struct MoonshineWorker {
@@ -177,22 +177,33 @@ pub(crate) fn observe_repaint(component: usize) {
     // here: it is assigned while the dialog is built at startup, which armed the
     // shortcut for the whole session and swallowed the app's SAMPLE RECORD.
     SAVE_SCREEN.store(true, Ordering::Release);
-    let base = mpc_sample_sdk::image::base();
-    let Some(editor) = component
-        .checked_add(PROJECT_SAVE_EDITOR_OFFSET)
-        .and_then(mpc_sample_sdk::image::read_pointer)
-    else {
+    // The editor sits at a fixed field of the dialog's object, but that field
+    // moves between firmware builds. Find the live editor by its own vtable in
+    // a bounded window of the screen object instead of guessing the offset.
+    let vtable = mpc_sample_sdk::text_editor_vtable();
+    let cached = EDITOR.load(Ordering::Acquire);
+    if cached != 0 && mpc_sample_sdk::image::read_pointer(cached) == Some(vtable) {
         return;
-    };
-    if mpc_sample_sdk::image::read_pointer(editor) == Some(base + TEXT_EDITOR_VTABLE) {
-        EDITOR.store(editor, Ordering::Release);
+    }
+    let mut offset = PROJECT_SAVE_EDITOR_SCAN.start;
+    while offset < PROJECT_SAVE_EDITOR_SCAN.end {
+        if let Some(editor) = component
+            .checked_add(offset)
+            .and_then(mpc_sample_sdk::image::read_pointer)
+        {
+            if mpc_sample_sdk::image::read_pointer(editor) == Some(vtable) {
+                EDITOR.store(editor, Ordering::Release);
+                return;
+            }
+        }
+        offset += PROJECT_SAVE_EDITOR_STEP;
     }
 }
 
 pub(crate) fn is_project_save_screen(component: usize) -> bool {
     component != 0
         && mpc_sample_sdk::image::read_pointer(component)
-            == Some(mpc_sample_sdk::image::base() + PROJECT_SAVE_SCREEN_VTABLE)
+            == Some(mpc_sample_sdk::project_save_screen_vtable())
 }
 
 pub(crate) fn overlay_state() -> Option<(String, bool)> {

@@ -10,24 +10,6 @@ pub(crate) use mpc_sample_sdk::event::button::{
     PLUS as KEY_PLUS, PRESSED, SHIFT as KEY_SHIFT, STOP as KEY_STOP,
 };
 
-/// The first soft key (the trim screen).
-pub(crate) const KEY_SCREEN1: u32 = 0x0c;
-/// The second soft key.
-pub(crate) const KEY_SCREEN2: u32 = 0x0d;
-/// The fourth soft key.
-pub(crate) const KEY_SCREEN4: u32 = 0x0f;
-
-/// Whether a key leaves the trim screen, so the trim flag must be cleared.
-///
-/// The first soft key is the trim screen. B3 is the Filter tab; SHIFT+STOP
-/// runs `AutoTrim`.
-#[must_use]
-pub(crate) const fn leaves_trim_screen(code: u32) -> bool {
-    // SAMPLE only brings the Sample page forward; it keeps the selected knob
-    // page. B3 is the Filter tab; AutoTrim uses STOP.
-    matches!(code, KEY_SCREEN2 | KEY_SCREEN4)
-}
-
 /// What the caller should do with the event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
@@ -116,8 +98,6 @@ pub(crate) struct Context {
     pub(crate) screens: Screens,
     /// Whether the Sample page is visible.
     pub(crate) page_visible: bool,
-    /// Whether the app's trim screen is showing (the B3 label is `Filter`).
-    pub(crate) trim_screen: bool,
     /// Whether the Sample page is in chop mode.
     pub(crate) chop_mode: bool,
 }
@@ -178,11 +158,7 @@ pub(crate) fn dispatch(context: Context) -> Action {
     // The release matters too: it is what lets the next press count again.
     // AutoTrim edits the pad the user pressed last, so it is only armed on the
     // Sample page where that pad is the one being looked at.
-    if context.code == KEY_STOP
-        && context.held.shift
-        && context.page_visible
-        && context.trim_screen
-        && !context.chop_mode
+    if context.code == KEY_STOP && context.held.shift && context.page_visible && !context.chop_mode
     {
         return Action::Autotrim;
     }
@@ -242,8 +218,8 @@ const fn encoder(context: Context, press: bool) -> Action {
 #[cfg(test)]
 mod tests {
     use super::{
-        Action, Context, Held, KEY_B3, KEY_DATA, KEY_LEVELS, KEY_MINUS, KEY_PLUS, KEY_SCREEN2,
-        KEY_SHIFT, KEY_STOP, Modals, OctaveKeys, PRESSED, Screens, dispatch, leaves_trim_screen,
+        Action, Context, Held, KEY_B3, KEY_DATA, KEY_LEVELS, KEY_MINUS, KEY_PLUS, KEY_SHIFT,
+        KEY_STOP, Modals, OctaveKeys, PRESSED, Screens, dispatch,
     };
 
     /// The app's SAMPLE button; the mod no longer branches on it.
@@ -257,7 +233,6 @@ mod tests {
             octave: OctaveKeys::default(),
             screens: Screens::default(),
             page_visible: true,
-            trim_screen: false,
             chop_mode: false,
         }
     }
@@ -284,14 +259,6 @@ mod tests {
             ..base()
         };
         assert_eq!(dispatch(context), Action::Looper);
-    }
-
-    #[test]
-    fn sample_is_not_a_page_departure_and_b3_is_special() {
-        assert!(!leaves_trim_screen(KEY_SAMPLE));
-        // SHIFT+STOP is AutoTrim; B3 stays a navigation key.
-        assert!(!leaves_trim_screen(KEY_B3));
-        assert!(leaves_trim_screen(KEY_SCREEN2));
     }
 
     #[test]
@@ -466,7 +433,6 @@ mod tests {
             octave: OctaveKeys::default(),
             screens: Screens::default(),
             page_visible: true,
-            trim_screen: true,
             chop_mode: false,
         };
         assert_eq!(dispatch(context), Action::Autotrim);
@@ -479,9 +445,6 @@ mod tests {
         context.page_visible = false;
         assert_eq!(dispatch(context), Action::Forward);
         context.page_visible = true;
-        context.trim_screen = false;
-        assert_eq!(dispatch(context), Action::Forward);
-        context.trim_screen = true;
         context.code = KEY_B3;
         assert_eq!(dispatch(context), Action::Forward);
     }

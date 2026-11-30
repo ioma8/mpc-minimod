@@ -104,13 +104,5 @@ pub fn paint(graphics: Graphics, event: mpc_sample_sdk::PaintEvent) {
     }
     if crate::menu::state().open != 0 {
         menu(handle);
-        return;
     }
-    if crate::ui::shift() == 0 || event.chop_mode || !crate::ui::trim_screen() {
-        return;
-    }
-    paint::colour(handle, 0xff15_151a);
-    paint::rect(handle, 213, 0, 107, 38);
-    paint::colour(handle, 0xffff_ffff);
-    paint::text(handle, "AutoTrim", 215, 5, 103, 28, 16.0);
 }

@@ -171,31 +171,8 @@ pub fn reset_synth_octave() {
     crate::backend::bass::preview_reset_note();
 }
 
-/// Whether SHIFT is held.
-#[must_use]
-pub fn shift() -> i32 {
-    i32::from(mpc_sample_sdk::shift())
-}
-
-/// Track navigation to or from the trim page before classifying a button.
-pub fn set_trim_screen(trim: bool) {
-    TRIM_SCREEN.store(trim, Ordering::Release);
-}
-
-/// Whether the app is showing the trim screen.
-#[must_use]
-pub fn trim_screen() -> bool {
-    TRIM_SCREEN.load(Ordering::Acquire)
-}
-
 /// The state itself.
 static STATE: Global<State> = Global::new(State::new());
-/// Whether the app is showing the trim screen (its B3 label is `Filter`).
-///
-/// The app opens on the trim page, so this starts true; only the page keys move
-/// it. Guessing from a label callback alone left the shortcut dead after the
-/// app returned to the trim page on its own.
-static TRIM_SCREEN: AtomicBool = AtomicBool::new(true);
 
 /// A copy of the state, for the feature code.
 #[must_use]
@@ -370,19 +347,6 @@ pub fn screen_visible() -> bool {
 pub fn screen_chop_mode() -> bool {
     // SAFETY: the paint hook recorded this component on this UI thread.
     unsafe { page::chop_mode(paint::screen()) }
-}
-
-/// The soft key's label: rename `Filter` to `AutoTrim` while SHIFT is held.
-#[must_use]
-pub fn label(label: &core::ffi::CStr) -> Option<&'static core::ffi::CStr> {
-    if label.to_bytes() == b"Filter" {
-        TRIM_SCREEN.store(true, Ordering::Release);
-    }
-    if label.to_bytes() == b"Filter" && shift() != 0 {
-        Some(c"AutoTrim")
-    } else {
-        None
-    }
 }
 
 #[cfg(test)]

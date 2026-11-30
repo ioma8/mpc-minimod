@@ -95,7 +95,6 @@ struct Modes {
     bass_edit: bool,
     busy: bool,
     page_visible: bool,
-    trim_screen: bool,
     chop_mode: bool,
     shift: bool,
     erase: bool,
@@ -180,7 +179,6 @@ fn pad_index(pad: i32) -> Option<usize> {
 /// Decide a button event and update only input-owned history.
 #[must_use]
 pub(crate) fn button(state: &mut State, event: ButtonEvent) -> ButtonDecision {
-    track_screen_button(event);
     if event.surface != 0 {
         state.data_target = mpc_sample_sdk::event::data_target(event.surface);
     }
@@ -310,7 +308,6 @@ fn decide_button(state: &State, event: ButtonEvent, modes: Modes, levels: bool) 
             bass_edit: modes.bass_edit,
         },
         page_visible: modes.page_visible,
-        trim_screen: modes.trim_screen,
         chop_mode: modes.chop_mode
             && matches!(
                 event.code,
@@ -566,25 +563,10 @@ fn modes() -> Modes {
         bass_edit: menu.bass_edit != 0,
         busy: menu.busy != 0,
         page_visible,
-        trim_screen: crate::ui::trim_screen(),
         chop_mode,
         shift: mpc_sample_sdk::shift(),
         erase: mpc_sample_sdk::erase(),
         levels: crate::midi::levels_active() != 0,
-    }
-}
-
-fn track_screen_button(event: ButtonEvent) {
-    if !event.pressed {
-        return;
-    }
-    if event.code == buttons::KEY_SCREEN1 {
-        crate::ui::set_trim_screen(true);
-    } else if event.code == buttons::KEY_B3 && !event.shift {
-        // A plain B3 opens the Filter page.
-        crate::ui::set_trim_screen(false);
-    } else if buttons::leaves_trim_screen(event.code) {
-        crate::ui::set_trim_screen(false);
     }
 }
 
@@ -631,29 +613,6 @@ mod tests {
     }
 
     #[test]
-    fn the_trim_page_survives_sample_and_shift_stop() {
-        // The app opens on the trim page; SAMPLE only brings the page forward.
-        super::track_screen_button(event_button(buttons::KEY_SCREEN1, PRESSED, false));
-        assert!(crate::ui::trim_screen());
-        // SAMPLE (0x06) keeps the selected knob page.
-        super::track_screen_button(event_button(0x06, PRESSED, false));
-        assert!(crate::ui::trim_screen(), "SAMPLE keeps the knob page");
-        // SHIFT+STOP is AutoTrim and does not leave the trim page.
-        super::track_screen_button(event_button(buttons::KEY_STOP, PRESSED, true));
-        assert!(crate::ui::trim_screen());
-        // A plain B3 opens the Filter page.
-        super::track_screen_button(event_button(buttons::KEY_B3, PRESSED, false));
-        assert!(!crate::ui::trim_screen());
-        super::track_screen_button(event_button(buttons::KEY_SCREEN2, PRESSED, false));
-        assert!(!crate::ui::trim_screen());
-        super::track_screen_button(event_button(buttons::KEY_SCREEN1, PRESSED, false));
-        assert!(crate::ui::trim_screen());
-        // A release must not change the page.
-        super::track_screen_button(event_button(buttons::KEY_SCREEN2, 0, false));
-        assert!(crate::ui::trim_screen());
-    }
-
-    #[test]
     fn consumed_button_releases_stay_consumed_after_context_changes() {
         let mut state = State::new();
         let menu = Modes {
@@ -673,10 +632,7 @@ mod tests {
 
         let mut state = State::new();
         let stop_down = event_button(buttons::KEY_STOP, PRESSED, true);
-        let trim = Modes {
-            trim_screen: true,
-            ..modes()
-        };
+        let trim = modes();
         assert_eq!(
             button_with_modes(&mut state, stop_down, trim, false).flow,
             Flow::Consume
@@ -808,10 +764,7 @@ mod tests {
     #[test]
     fn a_shifted_trim_button_triggers_once_per_press_edge() {
         let mut state = State::new();
-        let trim = Modes {
-            trim_screen: true,
-            ..modes()
-        };
+        let trim = modes();
         let press = event_button(buttons::KEY_STOP, PRESSED, true);
         assert_eq!(
             button_with_modes(&mut state, press, trim, false).action,

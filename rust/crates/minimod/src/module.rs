@@ -121,10 +121,6 @@ impl Mod for Minimod {
         crate::levels::apply_fine(applied)
     }
 
-    fn on_label(&mut self, label: &core::ffi::CStr) -> Option<&'static core::ffi::CStr> {
-        crate::ui::label(label)
-    }
-
     fn on_text_assignment(
         &mut self,
         dest: usize,
@@ -133,8 +129,10 @@ impl Mod for Minimod {
         #[cfg(any(feature = "dictation", feature = "dictation-rknn"))]
         crate::speech::observe_assignment(dest, label);
         #[cfg(not(any(feature = "dictation", feature = "dictation-rknn")))]
-        let _ = dest;
-        crate::ui::label(label)
+        {
+            let _ = (dest, label);
+        }
+        None
     }
 
     fn on_repaint(&mut self, _component: usize) {
