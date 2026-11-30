@@ -48,6 +48,7 @@ const LABELS: [&str; 4] = [
 /// returns the selected pad even when the last pad press was another pad or
 /// happened before a project/screen change. The selected sample is the fallback
 /// when the page state is temporary.
+#[cfg(feature = "fw-1-3")]
 fn selected_sample(surface: usize, last_pad: i32) -> Option<(i32, usize)> {
     let screen = paint::screen();
     // SAFETY: `screen` is the component the paint hook recorded on this UI
@@ -91,19 +92,18 @@ pub fn run(context: Context) -> bool {
         return failure("AutoTrim: control unavailable");
     }
     #[cfg(feature = "fw-1-4")]
-    let (control, surface) = {
+    let selected = {
         // SAFETY: the paint hook records the live Sample page on this UI thread.
         let Some(selected) = (unsafe { selection::current(paint::screen()) }) else {
             return failure("AutoTrim: select a pad");
         };
-        // SAFETY: this is the current selection on its UI thread.
-        let Some(objects) = (unsafe { selected.trim_control() }) else {
-            return failure("AutoTrim: control unavailable");
-        };
-        objects
+        selected
     };
+    #[cfg(feature = "fw-1-4")]
+    let sample = selected.sample();
     #[cfg(feature = "fw-1-3")]
     let (control, surface) = (context.control, context.surface);
+    #[cfg(feature = "fw-1-3")]
     let Some((pad, sample)) = selected_sample(surface, context.last_pad) else {
         return failure("AutoTrim: select a pad");
     };
@@ -130,6 +130,23 @@ pub fn run(context: Context) -> bool {
     // than 2^24 frames (about 6.3 minutes at 44.1 kHz) rounds the trim to the
     // nearest frame.  That precision is the SDK's control API, not a choice
     // here; the bound is exact for every shorter sample.
+    #[cfg(feature = "fw-1-4")]
+    {
+        // SAFETY: the paint hook records the live Sample page on this UI thread.
+        let Some(current) = (unsafe { selection::current(paint::screen()) }) else {
+            return failure("AutoTrim: select a pad");
+        };
+        if current.sample() != sample {
+            return failure("AutoTrim: select a pad");
+        }
+        // SAFETY: this is the current selection on its UI thread; the SDK
+        // resolves the native control surface and the selected pad.
+        if !unsafe { current.set_trim_bounds(first, last) } {
+            return failure("AutoTrim: control unavailable");
+        }
+        crate::ui::minimod_repaint_screen();
+        true
+    }
     #[cfg(feature = "fw-1-3")]
     if surface == 0 {
         // SAFETY: the paint hook records the live Sample page on this UI thread.
@@ -146,11 +163,13 @@ pub fn run(context: Context) -> bool {
         crate::ui::minimod_repaint_screen();
         return true;
     }
+    #[cfg(feature = "fw-1-3")]
     // SAFETY: the objects came from the app's control hook or the validated
     // current page; these are the selected pad's trim values.
     unsafe {
         crate::control::set_trim(control, surface, pad, first, last.saturating_add(1));
     }
+    #[cfg(feature = "fw-1-3")]
     true
 }
 

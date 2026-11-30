@@ -16,6 +16,10 @@ pub struct Minimod {
 
 impl Mod for Minimod {
     fn on_start(&mut self) {
+        #[cfg(any(feature = "dictation", feature = "dictation-rknn"))]
+        if !mpc_sample_sdk::save_paint_ready() {
+            eprintln!("minimod: Save Project paint hook unavailable; dictation cannot arm");
+        }
         // The preview mixes from the note hooks, so it exists only when both
         // were installed.
         crate::backend::bass::set_available(mpc_sample_sdk::midi::notes_ready());
