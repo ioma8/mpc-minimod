@@ -73,18 +73,15 @@ the reason it stopped.
 
 ## 16-Levels pitch shift
 
-**Behavior.** With 16 LEVELS lit, `PLUS`/`MINUS` move the whole 16-pad pitch row
-by ±8 semitones per press (half the grid), up to ±32 semitones; pressing both
-resets to the original pitch. The keys are swallowed only while 16 Levels is
-active, so they keep their stock meaning elsewhere.
+In 16 Levels Tune mode on firmware 1.4, `PLUS` and `MINUS` shift the row by
+eight pads in the selected scale per press. Holding both keys resets the
+shift. Firmware 1.3 uses eight semitones per press. Both allow up to four
+presses in either direction.
 
-**Implementation.** The offset is added at the app's 16-Levels pitch setter
-(`A_PITCH_OFF`, mod `0x27e4400`): `pitch_off(a0, a1, a2, a3)` calls the original
-with `a3 + 8*g_octave`. No renderer context object is modified. 16 Levels mode
-is tracked from the panel toggle and cleared when the Sample page goes away.
-
-**Evidence.** Verified on hardware. The supported branch is the common 16-Levels
-path; a separate firmware branch in the renderer is not hooked.
+On 1.4 the button policy reads the native Tune and 16 Levels settings. While
+`16 LEVELS` is held, the Scale dialog keeps its native button controls.
+The renderer adds the shift to the signed pad degree before applying the
+selected scale.
 
 ## Microtonal 16 Levels
 
@@ -93,9 +90,8 @@ Scale dialog. **Microtonal** is an additional last item in that list, after
 `Whole Tone`; all 19 stock scales remain selectable and unchanged. Turn
 `DATA` one detent backward from `Chromatic` to select Microtonal, then release
 the button to play. Adjacent pads are half a semitone apart. Turn forward from
-Microtonal to return to Chromatic. The octave shift still moves the grid by
-eight semitones per press. There is no toast or overlay; the native dialog is
-the only UI.
+Microtonal to return to Chromatic. Eight Microtonal pads span four semitones,
+so each pitch shift moves by four semitones.
 
 The mod registers index 19 with the native name lookup, reverse lookup,
 scale controls and interval provider. The pad renderer uses the Chromatic

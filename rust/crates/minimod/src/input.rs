@@ -44,6 +44,8 @@ pub(crate) struct State {
     plus_held: bool,
     minus_held: bool,
     stop_down: bool,
+    #[cfg(feature = "fw-1-4")]
+    levels_held: bool,
     button_owners: [u8; 256],
 }
 
@@ -55,6 +57,8 @@ impl State {
             plus_held: false,
             minus_held: false,
             stop_down: false,
+            #[cfg(feature = "fw-1-4")]
+            levels_held: false,
             button_owners: [0; 256],
         }
     }
@@ -187,16 +191,26 @@ pub(crate) fn button(state: &mut State, event: ButtonEvent) -> ButtonDecision {
         state.data_target = mpc_sample_sdk::event::data_target(event.surface);
     }
     let modes = modes();
-    button_with_modes(state, event, modes, modes.levels)
+    #[cfg(feature = "fw-1-4")]
+    if event.code == buttons::KEY_LEVELS {
+        state.levels_held = event.pressed;
+    }
+    #[cfg(feature = "fw-1-4")]
+    let pitch_keys_active = matches!(event.code, buttons::KEY_PLUS | buttons::KEY_MINUS)
+        && !state.levels_held
+        && crate::native_scale::tune_active();
+    #[cfg(feature = "fw-1-3")]
+    let pitch_keys_active = modes.levels;
+    button_with_modes(state, event, modes, pitch_keys_active)
 }
 
 fn button_with_modes(
     state: &mut State,
     event: ButtonEvent,
     modes: Modes,
-    levels: bool,
+    pitch_keys_active: bool,
 ) -> ButtonDecision {
-    let action = decide_button(state, event, modes, levels);
+    let action = decide_button(state, event, modes, pitch_keys_active);
     let should_run = if action == ButtonAction::Autotrim {
         let first_press = event.pressed && !state.stop_down;
         if event.code == buttons::KEY_STOP {
@@ -232,7 +246,7 @@ fn button_with_modes(
     ButtonDecision {
         flow,
         action: should_run.then_some(action),
-        levels,
+        levels: modes.levels,
     }
 }
 

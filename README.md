@@ -62,7 +62,7 @@ level of the SD card and power on; see [Install](#install).
 | what | how |
 | --- | --- |
 | **AutoTrim** — trims the selected sample to its silent edges; each further press tightens it (3 %, 6 %, 9 %), the fourth removes the trim; only on the trim screen | `SHIFT` + `STOP` |
-| **Octave shift** of pads in 16 Levels mode — by half the grid | `PLUS` / `MINUS` keys (both = reset) |
+| **Pitch shift** in 16 Levels Tune mode — eight pads in the selected scale on firmware 1.4 | `PLUS` / `MINUS` keys (both = reset) |
 | **Microtonal 16 Levels** (firmware 1.4 only) — adds **Microtonal** as the last item in the native Scale list; each pad is half a semitone above the previous one. Hold `16 LEVELS` ~3 s, turn `DATA` one detent back from `Chromatic`, then release to play. Turning forward returns to `Chromatic`; all stock scales remain | 16 Levels on: hold `16 LEVELS` ~3 s, `DATA` backward, release |
 | **External MIDI chromatic playback** of the selected sample while in 16 Levels, in the sample's own key (C3 when it has no root note) | Enable **Pad MIDI In** in MIDI Config, then play a MIDI keyboard |
 | **HPSS** — splits the selected sample into harmonic and percussive copies on two empty pads; the source sample is left untouched | `SHIFT` + `DATA`, choose **HPSS**, `DATA` |

@@ -15,7 +15,7 @@ A minimal mod for the Akai MPC Sample (firmware 1.3.0.12), delivered as an SD
 
 | # | feature | control | state |
 | --- | --- | --- | --- |
-| 1 | pitch shift in 16 Levels, ±8 semitones (half the pad grid) | `PLUS` / `MINUS` | verified on device |
+| 1 | pitch shift in 16 Levels Tune, ±8 pads in the selected scale on 1.4 | `PLUS` / `MINUS` | verified in the 1.4 lab |
 | 2 | AutoTrim of the selected pad's sample | `SHIFT` + `STOP` | trim cycle and marker refresh verified in emulator |
 | 3 | SAMPLE OPTIONS → HPSS split onto two pads | `SHIFT` + `DATA`, then `DATA` | emulator-verified; see [HPSS](../docs/FEATURES.md#hpss) |
 | 4 | SAMPLE OPTIONS → Spectral Chop slices the selected pad at detected onsets | `SHIFT` + `DATA`, choose Spectral Chop, `DATA` | emulator-verified by `mod/tests/emulator_spectral.py`; see [Spectral Chop](../docs/FEATURES.md#spectral-chop) |
@@ -42,13 +42,10 @@ SHIFT held : Loop Lock   Normalize   Flatten
 released   : Trim        Tune        Filter
 ```
 
-* **Pitch shift** — `PLUS` / `MINUS` while 16 LEVELS is lit move the whole pad
-  row by **8 semitones** per press (half of the 16-note grid), clamped to ±4
-  presses. **Holding both keys at once resets the row to its original pitch.**
-  The keys are *swallowed* so the stock "nudge the selected knob" action does
-  not also run. The shift is applied in
-  `0x27e4400(ctx, ?, ?, semitoneOffset)` — the function the 16-Levels renderer
-  calls with `(pad & 0xf) - originalPad`.
+* **Pitch shift** — in 16 Levels Tune mode, `PLUS` and `MINUS` move the
+  row by **eight pads in the selected scale** per press on firmware 1.4.
+  Firmware 1.3 moves eight semitones per press. Both limit the shift to four
+  presses in either direction. Holding both keys resets the row.
 * **AutoTrim** — `SHIFT` + **STOP**. When the app has sent a native control
   event, AutoTrim uses its control dispatcher; otherwise on firmware 1.4 it resolves the live page control context and
   calls the same dispatcher. While SHIFT stays held, presses

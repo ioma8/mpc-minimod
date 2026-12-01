@@ -1,9 +1,10 @@
 # /// script
 # requires-python = ">=3.10"
 # ///
-"""Verify PLUS shifts a physical 16 Levels pad by eight semitones."""
+"""Verify PLUS and MINUS move Tune by eight pads in every native scale."""
 import argparse
 import json
+import os
 import struct
 import subprocess
 import time
@@ -36,15 +37,25 @@ def main():
         raw = lab.guest(f'dd if=/proc/{pid}/mem bs=1 skip={address} count=4 2>/dev/null')
         return struct.unpack(fmt, raw)[0]
 
+    def control(name, action, value=0):
+        request = urllib.request.Request(
+            f'http://127.0.0.1:{lab.PORTS["panel"]}/control',
+            json.dumps({'name': name, 'action': action, 'value': value}).encode(),
+            {'Content-Type': 'application/json'},
+        )
+        with urllib.request.urlopen(request, timeout=5) as response:
+            assert json.load(response)['ok']
+        time.sleep(.04)
+
     def tap(name):
-        for action in ('press', 'release'):
-            request = urllib.request.Request(
-                f'http://127.0.0.1:{lab.PORTS["panel"]}/control',
-                json.dumps({'name': name, 'action': action, 'value': 100}).encode(),
-                {'Content-Type': 'application/json'},
-            )
-            urllib.request.urlopen(request, timeout=5).read()
-            time.sleep(.02)
+        control(name, 'press', 100)
+        control(name, 'release')
+
+    def next_scale():
+        control('16 LEVELS', 'press', 127)
+        time.sleep(3.2)
+        control('DATA', 'turn', 1)
+        control('16 LEVELS', 'release')
 
     def wait_for(predicate, message):
         deadline = time.monotonic() + 5
@@ -54,28 +65,46 @@ def main():
             time.sleep(.02)
         raise AssertionError(message)
 
-    def play_pad():
+    def play_pad(pad):
         before = read('g_levels_pitch_calls', '<I')
-        tap('PAD 1')
-        wait_for(lambda: read('g_levels_pitch_calls', '<I') > before,
-                 'physical pad did not reach pitch hook')
-        return read('g_levels_pitch_result', '<i')
+        tap(f'PAD {pad}')
+        wait_for(lambda: read('g_levels_pitch_calls', '<I') != before,
+                 f'PAD {pad} did not reach the Tune pitch hook')
+        return (read('g_levels_pitch_result', '<i'), read('g_levels_fine_result', '<i'))
 
     tap('SAMPLE')
     tap('PAD 1')
-    if read('g_midi', '<i', 4) == 0:  # first field is the dispatcher flag; level flag follows at +4
-        tap('16 LEVELS')
-        wait_for(lambda: read('g_midi', '<i', 4) != 0, '16 Levels did not become active')
-    baseline = play_pad()
+    tap('SCREEN 2')  # Tune tab
+    tap('16 LEVELS')
 
-    tap('PLUS')
-    shifted = play_pad()
-    assert shifted - baseline == 8, f'PLUS should add 8 semitones: {baseline} -> {shifted}'
+    if os.environ.get('MINIMOD_FIRMWARE') == '1.3':
+        baseline, fine = play_pad(1)
+        tap('PLUS')
+        assert play_pad(1) == (baseline + 8, fine)
+        tap('MINUS')
+        assert play_pad(1) == (baseline, fine)
+        print('PASS: 1.3 chromatic pitch shift')
+        return
 
-    tap('MINUS')
-    lowered = play_pad()
-    assert lowered == baseline, f'MINUS should undo PLUS: {shifted} -> {lowered}'
-    print(f'PASS: physical PAD 1 pitch offset, PLUS +8 and MINUS -8 ({baseline}, {shifted}, {lowered})')
+    # Start on Chromatic. Compare pitches on the overlapping halves of the
+    # shifted and unshifted grids, including the Microtonal fine-tune slots.
+    for index in range(20):
+        if index:
+            next_scale()
+        baseline = {pad: play_pad(pad) for pad in (1, 4, 9, 12)}
+        tap('PLUS')
+        for pad in (1, 4):
+            assert (actual := play_pad(pad)) == baseline[pad + 8], (
+                f'scale {index}: PLUS PAD {pad} returned {actual}, expected {baseline[pad + 8]}')
+        tap('MINUS')
+        assert play_pad(1) == baseline[1], f'scale {index}: MINUS did not undo PLUS'
+        tap('MINUS')
+        for pad in (9, 12):
+            assert (actual := play_pad(pad)) == baseline[pad - 8], (
+                f'scale {index}: MINUS PAD {pad} returned {actual}, expected {baseline[pad - 8]}')
+        tap('PLUS')
+        assert play_pad(12) == baseline[12], f'scale {index}: PLUS did not undo MINUS'
+        print(f'PASS: scale {index} shifts eight pads in both directions', flush=True)
 
 
 if __name__ == '__main__':

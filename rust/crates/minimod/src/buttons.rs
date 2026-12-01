@@ -31,7 +31,7 @@ pub(crate) enum Action {
     MenuActivate,
     /// Start the trim cycle.
     Autotrim,
-    /// Move the 16 Levels row by this many octaves.
+    /// Move the 16 Levels row by this many half-grid shifts.
     BumpOctave(i32),
     /// PLUS and MINUS together.
     ResetPitch,

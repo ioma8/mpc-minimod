@@ -89,7 +89,8 @@ pub(crate) fn apply_action(action: Action, event: ButtonEvent, last_pad: i32) ->
                     }
                 }
                 Action::BumpOctave(steps) => {
-                    if let Some((next, text)) = crate::levels::bump(crate::levels::octave(), steps)
+                    if let Some((next, text)) =
+                        crate::levels::bump_tune(crate::levels::octave(), steps)
                     {
                         crate::levels::set_octave(next);
                         show_toast(&text);

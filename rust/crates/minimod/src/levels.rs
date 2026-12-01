@@ -1,9 +1,9 @@
 //! 16 Levels: the octave shift the PLUS/MINUS buttons apply, and the microtonal
 //! half-step grid the DATA encoder toggles.
 //!
-//! In 16 Levels the pad grid is a chromatic keyboard; PLUS/MINUS shift the whole
-//! row by an octave, and the shift is applied through the app's own pitch-offset
-//! setter so the pad's stored tuning is never touched.
+//! On firmware 1.4, the native Tune renderer shifts the pad degree before
+//! looking up the selected scale. Firmware 1.3 shifts its chromatic semitones
+//! here. Both use a temporary playback offset, leaving stored tuning alone.
 //!
 //! That setter carries whole semitones only: its property slot quantizes the
 //! pitch parameter to one step per semitone.  The app's parameter has a fine
@@ -14,7 +14,7 @@
 
 use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
-static OCTAVE: AtomicI32 = AtomicI32::new(0);
+pub(crate) static OCTAVE: AtomicI32 = AtomicI32::new(0);
 static MICROTONAL: AtomicBool = AtomicBool::new(false);
 
 /// The 16 Levels octave shift.
@@ -63,11 +63,9 @@ pub struct Pitch {
 
 /// The pitch for one pad.
 ///
-/// `applied` is the offset the app computed — one semitone per level step —
-/// `shift` is the PLUS/MINUS shift in steps, and `microtonal` halves the level
-/// grid so each pad is half a semitone above the one before it.  The shift keeps
-/// its eight semitones in both grids: one full microtonal row, so a press lands
-/// on the next row rather than in the middle of this one.
+/// `applied` is the firmware's whole-semitone offset. The legacy 1.3 shift
+/// adds eight semitones per press. On 1.4 the renderer already shifted the pad
+/// degree, so the setter only converts Microtonal into half-semitone steps.
 #[must_use]
 pub fn pitch(applied: i32, shift: i32, microtonal: bool) -> Pitch {
     // Half steps, so the microtonal grid stays exact integer arithmetic.  The
@@ -99,14 +97,26 @@ pub fn pitch_offset(applied: i32, shift: i32) -> i32 {
     applied + SEMITONES_PER_STEP * shift
 }
 
-/// The next 16 Levels row and the toast it should show.
+/// The next shift and the toast it should show.
 #[must_use]
 pub fn bump(current: i32, steps: i32) -> Option<(i32, String)> {
+    bump_with_unit(current, steps, "semitones")
+}
+
+pub(crate) fn bump_tune(current: i32, steps: i32) -> Option<(i32, String)> {
+    #[cfg(feature = "fw-1-3")]
+    let unit = "semitones";
+    #[cfg(feature = "fw-1-4")]
+    let unit = "pads";
+    bump_with_unit(current, steps, unit)
+}
+
+fn bump_with_unit(current: i32, steps: i32, unit: &str) -> Option<(i32, String)> {
     let next = shift(current, steps)?;
     let text = if next == 0 {
         "Pitch reset".to_string()
     } else {
-        format!("Pitch {:+} semitones", next * SEMITONES_PER_STEP)
+        format!("Pitch {:+} {unit}", next * SEMITONES_PER_STEP)
     };
     Some((next, text))
 }
@@ -125,7 +135,12 @@ pub static g_levels_fine_result: AtomicI32 = AtomicI32::new(0);
 /// Apply the 16 Levels grid and shift to an offset the app computed.
 #[must_use]
 pub fn apply(applied: i32) -> (i32, i32) {
-    let pitch = pitch(applied, octave(), microtonal());
+    #[cfg(feature = "fw-1-3")]
+    let shift = octave();
+    // The 1.4 renderer has already shifted the pad degree.
+    #[cfg(feature = "fw-1-4")]
+    let shift = 0;
+    let pitch = pitch(applied, shift, microtonal());
     g_levels_pitch_calls.fetch_add(1, Ordering::Relaxed);
     g_levels_pitch_result.store(pitch.semitones, Ordering::Relaxed);
     g_levels_fine_result.store(pitch.fine, Ordering::Relaxed);
