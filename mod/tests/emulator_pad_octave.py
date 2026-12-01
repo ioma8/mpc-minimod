@@ -46,27 +46,34 @@ def main():
             urllib.request.urlopen(request, timeout=5).read()
             time.sleep(.02)
 
+    def wait_for(predicate, message):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if result := predicate():
+                return result
+            time.sleep(.02)
+        raise AssertionError(message)
+
+    def play_pad():
+        before = read('g_levels_pitch_calls', '<I')
+        tap('PAD 1')
+        wait_for(lambda: read('g_levels_pitch_calls', '<I') > before,
+                 'physical pad did not reach pitch hook')
+        return read('g_levels_pitch_result', '<i')
+
     tap('SAMPLE')
     tap('PAD 1')
     if read('g_midi', '<i', 4) == 0:  # first field is the dispatcher flag; level flag follows at +4
         tap('16 LEVELS')
-    before_calls = read('g_levels_pitch_calls', '<I')
-    tap('PAD 1')
-    baseline = read('g_levels_pitch_result', '<i')
-    assert read('g_levels_pitch_calls', '<I') > before_calls, 'physical pad did not reach pitch hook'
+        wait_for(lambda: read('g_midi', '<i', 4) != 0, '16 Levels did not become active')
+    baseline = play_pad()
 
     tap('PLUS')
-    before_calls = read('g_levels_pitch_calls', '<I')
-    tap('PAD 1')
-    shifted = read('g_levels_pitch_result', '<i')
-    assert read('g_levels_pitch_calls', '<I') > before_calls, 'shifted pad did not reach pitch hook'
+    shifted = play_pad()
     assert shifted - baseline == 8, f'PLUS should add 8 semitones: {baseline} -> {shifted}'
 
     tap('MINUS')
-    before_calls = read('g_levels_pitch_calls', '<I')
-    tap('PAD 1')
-    lowered = read('g_levels_pitch_result', '<i')
-    assert read('g_levels_pitch_calls', '<I') > before_calls, 'lowered pad did not reach pitch hook'
+    lowered = play_pad()
     assert lowered == baseline, f'MINUS should undo PLUS: {shifted} -> {lowered}'
     print(f'PASS: physical PAD 1 pitch offset, PLUS +8 and MINUS -8 ({baseline}, {shifted}, {lowered})')
 

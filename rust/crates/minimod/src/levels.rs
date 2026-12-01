@@ -42,6 +42,10 @@ pub fn octave() -> i32 {
 /// Whether the 16 Levels grid plays half semitones.
 #[must_use]
 pub fn microtonal() -> bool {
+    #[cfg(feature = "fw-1-4")]
+    if crate::native_scale::active() {
+        return true;
+    }
     // SAFETY: the UI thread owns this state.
     unsafe { STATE.with(|state| state.microtonal) }
 }

@@ -26,6 +26,8 @@ pub mod looper_view;
 pub mod menu;
 pub mod midi;
 pub mod module;
+#[cfg(feature = "fw-1-4")]
+mod native_scale;
 pub mod overlay;
 pub(crate) mod pad_layout;
 mod pad_ledger;

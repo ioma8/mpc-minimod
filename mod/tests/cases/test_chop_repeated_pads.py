@@ -2,18 +2,18 @@
 # requires-python = ">=3.10"
 # dependencies = ["pillow", "websocket-client"]
 # ///
-"""Verify native region playback after repeated physical pad hits."""
+"""Verify native region playback after repeated physical pad hits.
+
+Close the lab panel tab while this test runs: QEMU serves the PCM stream to one
+client, and the panel's audio worker can hold that connection.
+"""
 from emulator import Emulator
 from PIL import Image
 import io
 import array
 import math
-from pathlib import Path
-import struct
 import threading
 import time
-import uuid
-import wave
 import websocket
 
 PROJECT = 'populated'
@@ -30,21 +30,12 @@ def cursor_changes(first, second, pad):
 
 def main():
     mpc = Emulator()
-    name = f'000-chop-regression-{uuid.uuid4().hex}.wav'
-    shared = Path(mpc.lab.SHARE) / name
+    name = 'Alvin Cash - The Get Away.wav'
     remote = f'/media/MPC SAMPLE/MPC-Sample/Samples/{name}'
     socket = None
     try:
-        # A self-contained 16-second sample makes each of the four regions long
-        # enough to observe its moving playback cursor.
-        with wave.open(str(shared), 'wb') as output:
-            output.setnchannels(1)
-            output.setsampwidth(2)
-            output.setframerate(44100)
-            frame = b''.join(struct.pack('<h', int(10000 * math.sin(2 * math.pi * 440 * i / 44100)))
-                             for i in range(44100))
-            output.writeframes(frame * 16)
-        mpc.ssh(f'cp "/lab/{name}" "{remote}"')
+        # Use the known 16-second fixture already on the card. Writing a new
+        # file through QEMU's FAT emulation does not reliably refresh its list.
         mpc.tap('PAD 1')
         mpc.tap('SAMPLE SELECT')
         mpc.tap('SCREEN 2')
@@ -69,14 +60,20 @@ def main():
             if name.removesuffix('.wav') in loaded:
                 break
             if attempt == 127:
-                raise AssertionError(f'Generated test sample was not selectable; last loaded: {loaded}')
+                raise AssertionError(f'Card sample was not selectable; last loaded: {loaded}')
             mpc.tap('SAMPLE SELECT')
             mpc.control('DATA', 'turn', 1)
         mpc.tap('CHOP')
         time.sleep(1)
         mpc.control('K3', 'set', 32)  # Regions 4
         time.sleep(.5)
-        socket = websocket.create_connection('ws://127.0.0.1:5557', timeout=5)
+        try:
+            socket = websocket.create_connection(
+                f'ws://{mpc.lab.HOST}:{mpc.lab.PORTS["pcm"]}', timeout=5)
+        except (OSError, websocket.WebSocketException) as error:
+            raise RuntimeError(
+                'Could not open the lab PCM stream; close the lab panel tab and retry'
+            ) from error
         chunks = []
 
         def read_audio():
@@ -120,8 +117,6 @@ def main():
     finally:
         if socket is not None:
             socket.close()
-        mpc.ssh(f'rm -f "{remote}"')
-        shared.unlink(missing_ok=True)
 
 
 if __name__ == '__main__':

@@ -83,8 +83,12 @@ def main():
     mpc.tap('SAMPLE SELECT')  # Return to the browser's last directory.
     mpc.tap('SCREEN 1')  # Back to the MPC-Sample directory.
     mpc.tap('SCREEN 1')  # Back again to the actual SD-card root.
-    for _ in range(4):  # Root rows: one file and three folders before Recent Samples.
-        mpc.control('DATA', 'turn', 1)
+    # Selection is retained when moving up from MPC-Sample. Normalize to the
+    # first root row, then select the virtual folder by its actual sorted slot.
+    root_entries = mpc.ssh(f'ls -1A "{CARD_ROOT}"').decode().splitlines()
+    recent_index = sorted([*root_entries, 'Recent Samples']).index('Recent Samples')
+    turn_rows(mpc, -len(root_entries) - 1)
+    turn_rows(mpc, recent_index)
     mpc.tap('DATA')  # Open Recent Samples in the native browser.
     time.sleep(.2)
     recent_path = ''

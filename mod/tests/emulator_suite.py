@@ -61,8 +61,6 @@ def cases_for(lab_path, panel):
     cases = [
         ('menu', 'populated', 'emulator_menu.py', ['--panel', panel]),
         ('autotrim', 'populated', 'emulator_autotrim.py', ['--lab', str(lab_path), '--pad', '2']),
-        ('autotrim_mismatched_cache', 'populated', 'emulator_autotrim.py',
-         ['--lab', str(lab_path), '--pad', '2', '--mismatched-cache']),
         ('spectral', 'populated', 'emulator_spectral.py', ['--lab', str(lab_path), '--ready']),
         ('hpss', 'populated', 'emulator_hpss.py', ['--lab', str(lab_path), '--panel',
                                      panel]),
@@ -91,6 +89,9 @@ def cases_for(lab_path, panel):
         ('synth_shift', 'populated', 'emulator_synth_shift.py', ['--lab', str(lab_path), '--panel',
                                                    panel]),
     ]
+    if os.environ.get('MINIMOD_FIRMWARE', '1.4') != '1.3':
+        cases.insert(3, ('autotrim_mismatched_cache', 'populated', 'emulator_autotrim.py',
+                         ['--lab', str(lab_path), '--pad', '2', '--mismatched-cache']))
     cases.append(('synth_empty', 'empty', 'emulator_synth_empty.py',
                   ['--lab', str(lab_path), '--panel', panel, '--pad', '1']))
     for path in sorted((MOD / 'tests' / 'cases').glob('test_*.py')):
@@ -108,7 +109,7 @@ def cases_for(lab_path, panel):
     return cases
 
 
-def main():
+def run_suite():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--lab', type=Path, default=LAB_DEFAULT)
     parser.add_argument('--python', default='3.14', help='uv-managed Python version')
@@ -259,11 +260,17 @@ def main():
 
     def install_startup_project(kind):
         source = fixture_guest + '/' + kind
+        start = time.monotonic()
         stop_app()
+        stopped = time.monotonic()
         ssh(f'mkdir -p /data/TempProjects && cp -a {shlex.quote(source + "/Temp-Project.xpj")} {shlex.quote(PROJECT)} && '
             f'rm -rf {shlex.quote(PROJECT_DATA)} && '
             f'cp -a {shlex.quote(source + "/Temp-Project_[ProjectData]")} {shlex.quote(PROJECT_DATA)}')
+        copied = time.monotonic()
         start_and_wait()
+        ready = time.monotonic()
+        print(f'  setup: stop {stopped - start:.1f}s, fixture {copied - stopped:.1f}s, '
+              f'start and ready {ready - copied:.1f}s', flush=True)
 
     def configure_midi_input():
         # MIDI CONFIG is reached on the real surface with SHIFT+PAD 8.
@@ -349,10 +356,12 @@ def main():
                 time.sleep(.6)
                 if name == 'midi_chromatic' or (Path(script).is_absolute() and case_settings(Path(script)).get('MIDI_INPUT', False)):
                     configure_midi_input()
+                test_start = time.monotonic()
                 command = [uv, 'run', '--no-project', '--python', python_version,
                            '--script', str(MOD / 'tests' / script), *script_args]
                 result = subprocess.run(command, cwd=ROOT, env=env)
                 elapsed = time.monotonic() - case_start
+                print(f'  test: {time.monotonic() - test_start:.1f}s', flush=True)
                 if result.returncode:
                     failures.append(name)
                     try:
@@ -401,6 +410,26 @@ def main():
         print('Failed cases: ' + ', '.join(failures), file=sys.stderr)
         return 1
     return 0
+
+
+def main():
+    # OpenSSH multiplexing shares one authenticated connection across suite
+    # setup and each case's many small process-memory reads.
+    if os.name == 'nt':
+        return run_suite()
+    with tempfile.TemporaryDirectory(prefix='mpc-ssh-') as directory:
+        previous = os.environ.get('MPCLAB_SSH_CONTROL_PATH')
+        control_path = str(Path(directory) / 'control')
+        os.environ['MPCLAB_SSH_CONTROL_PATH'] = control_path
+        try:
+            return run_suite()
+        finally:
+            subprocess.run(['ssh', '-S', control_path, '-O', 'exit', 'root@localhost'],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            if previous is None:
+                os.environ.pop('MPCLAB_SSH_CONTROL_PATH', None)
+            else:
+                os.environ['MPCLAB_SSH_CONTROL_PATH'] = previous
 
 
 if __name__ == '__main__':

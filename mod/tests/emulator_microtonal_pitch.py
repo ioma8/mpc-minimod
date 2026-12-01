@@ -193,13 +193,18 @@ def main():
         control(name, 'press', 100)
         control(name, 'release')
 
+    native = os.environ.get('MINIMOD_FIRMWARE', '1.4') == '1.4'
+
     def gesture(direction):
         control('16 LEVELS', 'press', 127)
-        control('DATA', 'turn', direction)
+        if native:
+            time.sleep(3.3)
+        if direction:
+            control('DATA', 'turn', direction)
         control('16 LEVELS', 'release')
         time.sleep(.5)
 
-    def take(pad):
+    def take(pad, *, from_onset=False):
         """Record one pad press; return its window and the slots the hook produced."""
         stream = Pcm(pcm)
         stream.pump(0.6)
@@ -208,6 +213,14 @@ def main():
         stream.pump(1.4)
         samples = stream.samples()
         stream.close()
+        if from_onset:
+            # Percussive samples can decay before the sustained-tone FFT window.
+            onset = np.flatnonzero(abs(samples[anchor:]) > 250)
+            if not len(onset):
+                raise AssertionError(f'{pad} produced no measurable attack')
+            start = anchor + onset[0]
+            return samples[start:start + 10000], (read('g_levels_pitch_result', '<i'),
+                                                   read('g_levels_fine_result', '<i'))
         start = anchor + int(SKIP * FS)
         segment = samples[start:start + WINDOW]
         if len(segment) < WINDOW:
@@ -227,11 +240,38 @@ def main():
 
     tap('SAMPLE')
     tap('PAD 1')
-    if read('g_midi', '<i', 4) == 0:  # the 16 Levels flag follows the dispatcher flag
+    if not native and read('g_midi', '<i', 4) == 0:
         tap('16 LEVELS')
-    assert read('g_midi', '<i', 4) == 1, '16 Levels did not come up'
-    # Start from the whole grid whatever an earlier case left behind.
-    gesture(-1)
+    # The suite starts the native dialog on Chromatic.
+    gesture(0 if native else -1)
+
+    if native:
+        # Match the playback rate of the same sample on each grid. The attack
+        # of a drum works here even when there is no sustained partial to track.
+        pads = ('PAD 1', 'PAD 2')
+        whole = {pad: take(pad, from_onset=True) for pad in pads}
+        gesture(-1)
+        try:
+            fine_seen = False
+            for pad in pads:
+                shifted, slots = take(pad, from_onset=True)
+                reference, original = whole[pad]
+                expected = declared(slots) - declared(original)
+                fine_seen |= slots[1] == 5
+                t = np.arange(min(len(shifted), len(reference) // 2))
+                signal = shifted[:len(t)]
+                def correlation(semitones):
+                    wave = np.interp(t * 2 ** (semitones / 12), np.arange(len(reference)), reference)
+                    return np.dot(wave, signal) / (np.linalg.norm(wave) * np.linalg.norm(signal))
+                offsets = np.arange(expected - 1, expected + 1.01, 0.01)
+                measured = max(offsets, key=correlation)
+                assert correlation(measured) > 0.90, f'{pad} recordings do not match'
+                assert abs(measured - expected) < 0.10, (pad, measured, expected)
+                print(f'{pad}: PCM pitch shift {measured:+.2f} semitones, expected {expected:+.2f}')
+            assert fine_seen, 'no pad exercised the half-semitone fine slot'
+        finally:
+            gesture(1)
+        return
 
     # Pick pads with tonal *and* repeatable material: a loop whose strongest
     # partial moves between takes cannot measure anything, and pads in a
@@ -260,7 +300,7 @@ def main():
     # A pad whose microtonal offset is odd writes a fine step; that is the half
     # semitone under test, so the case needs one and keeps looking until it has
     # it. The others still have to agree with their slots.
-    gesture(1)
+    gesture(-1 if native else 1)
     heard_by_pad = {}
     for pad in ranked[:4]:
         segment, slots = take(pad)
@@ -273,7 +313,7 @@ def main():
             break
 
     # Leave the app on the whole grid for the next case.
-    gesture(-1)
+    gesture(1 if native else -1)
 
     fine = [pad for pad, check in heard_by_pad.items() if check[2][1] != 0]
     if not fine:

@@ -16,6 +16,10 @@ pub struct Minimod {
 
 impl Mod for Minimod {
     fn on_start(&mut self) {
+        #[cfg(feature = "fw-1-4")]
+        if crate::native_scale::install().is_none() {
+            eprintln!("minimod: native scale unavailable");
+        }
         #[cfg(any(feature = "dictation", feature = "dictation-rknn"))]
         if !mpc_sample_sdk::save_paint_ready() {
             eprintln!("minimod: Save Project paint hook unavailable; dictation cannot arm");

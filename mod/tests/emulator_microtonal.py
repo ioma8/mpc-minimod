@@ -18,6 +18,7 @@ step (ratio 1.029), while 50 steps is a tritone.
 """
 import argparse
 import json
+import os
 import struct
 import subprocess
 import time
@@ -75,10 +76,14 @@ def main():
         control(name, 'press', 100)
         control(name, 'release')
 
+    native = os.environ.get('MINIMOD_FIRMWARE', '1.4') == '1.4'
+
     def microtonal(direction):
-        """Hold 16 LEVELS and turn DATA: +1 halves the grid, -1 restores it."""
         control('16 LEVELS', 'press', 127)
-        control('DATA', 'turn', direction)
+        if native:
+            time.sleep(3.3)
+        if direction:
+            control('DATA', 'turn', direction)
         control('16 LEVELS', 'release')
 
     def pitch_of(pad):
@@ -98,17 +103,15 @@ def main():
 
     tap('SAMPLE')
     tap('PAD 1')
-    if read('g_midi', '<i', 4) == 0:  # the 16 Levels flag follows the dispatcher flag
+    if not native and read('g_midi', '<i', 4) == 0:
         tap('16 LEVELS')
-
-    # Start from the whole-semitone grid whatever the previous run left behind:
-    # the off direction normalises the mode, and an already-off grid is a no-op.
-    microtonal(-1)
+    # The suite starts the native dialog on Chromatic.
+    microtonal(0 if native else -1)
     whole = grid()
     assert all(fine == 0 for _, fine in whole.values()), f'the whole grid has no fine tune: {whole}'
     assert whole['PAD 2'][0] - whole['PAD 1'][0] == 1, f'one semitone per pad: {whole}'
 
-    microtonal(1)
+    microtonal(-1 if native else 1)
     micro = grid()
     for pad in PADS:
         expected = half(whole[pad][0])
@@ -122,7 +125,7 @@ def main():
     assert half_steps(micro['PAD 3']) - half_steps(micro['PAD 2']) == 1, (
         f'two adjacent pads are half a semitone apart: {micro}')
 
-    microtonal(-1)
+    microtonal(1 if native else -1)
     back = grid()
     for pad in PADS:
         assert back[pad] == whole[pad], (

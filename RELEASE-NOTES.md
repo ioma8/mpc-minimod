@@ -28,6 +28,11 @@ only the latest changes.
   MIDI plays the selected sample chromatically over the whole keyboard from the
   sample's own root note (C3 when it has none), with exact semitones and no
   wrapping (enable Pad MIDI In in MIDI Config).
+- **Microtonal 16 Levels (firmware 1.4):** adds **Microtonal** as the last item
+  in the native Scale list without removing any stock scale. Hold `16 LEVELS`
+  for about three seconds, turn `DATA` one detent backward from Chromatic, and
+  release. Pads are half a semitone apart; turning forward returns to
+  Chromatic. There is no toast or overlay.
 - **AutoTrim:** SHIFT+STOP trims the page-selected sample's silent edges
   (3 %, 6 %, 9 %, then clear) anywhere on the Sample page; repeated presses
   cycle the amounts. B3 remains the Filter tab.
@@ -68,6 +73,9 @@ only the latest changes.
 
 ## Changes in v0.11.0
 
+- Add the native **Microtonal** Scale item on firmware 1.4: hold `16 LEVELS`
+  ~3 s, turn `DATA` back from Chromatic. All stock scales remain; pads use a
+  half-semitone grid and the selection round-trips through the native dialog.
 - Replace Whisper.cpp dictation with quantized Moonshine Tiny English, running
   locally on the MPC Sample's four Cortex-A55 CPU cores.
 - Keep audio capture on the firmware's ALSA input and the single-key

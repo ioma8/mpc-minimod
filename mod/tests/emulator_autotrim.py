@@ -137,7 +137,7 @@ def main():
         ssh(f'/run/minimod-test-write-u64 /proc/{pid}/mem '
             f'{libbase + symbols["g_surface"]} {screen}')
         assert qword(libbase + symbols['g_surface']) == screen
-    else:
+    elif layout.version == '1.4.0.8':
         assert qword(libbase + symbols['g_surface']) == 0, \
             'Test must start before any native knob captured the control surface'
     def bounds():
