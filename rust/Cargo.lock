@@ -27,7 +27,7 @@ dependencies = [
 [[package]]
 name = "mpc-sample-sdk"
 version = "0.9.0"
-source = "git+https://github.com/ioma8/mpc-sample-sdk?rev=10b3ccec1e593c84d778ca05bf1300e3cf2390a6#10b3ccec1e593c84d778ca05bf1300e3cf2390a6"
+source = "git+https://github.com/ioma8/mpc-sample-sdk?rev=c29192f19531c297e7d78c756648b360329557e1#c29192f19531c297e7d78c756648b360329557e1"
 dependencies = [
  "libc",
 ]

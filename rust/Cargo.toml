@@ -12,7 +12,7 @@ repository = "https://github.com/jakubkolcar/sample-converter"
 [workspace.dependencies]
 minimod-dsp = { path = "crates/dsp" }
 # Pin the 1.4-capable SDK and select the firmware table used by this converter.
-mpc-sample-sdk = { git = "https://github.com/ioma8/mpc-sample-sdk", rev = "10b3ccec1e593c84d778ca05bf1300e3cf2390a6", default-features = false }
+mpc-sample-sdk = { git = "https://github.com/ioma8/mpc-sample-sdk", rev = "c29192f19531c297e7d78c756648b360329557e1", default-features = false }
 libc = "0.2"
 
 

@@ -115,12 +115,8 @@ impl Mod for Minimod {
         decision.flow
     }
 
-    fn on_pitch(&mut self, applied: i32) -> i32 {
-        crate::levels::apply(applied)
-    }
-
-    fn on_pitch_fine(&mut self, applied: i32) -> i32 {
-        crate::levels::apply_fine(applied)
+    fn pitch_hook(&self) -> Option<fn(i32) -> (i32, i32)> {
+        Some(crate::levels::apply)
     }
 
     fn on_text_assignment(

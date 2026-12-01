@@ -127,7 +127,7 @@ awk '
         print "fi"
         rknn_staged = 1
     }
-    !probe_added && /^systemctl restart ac50$/ {
+    !probe_added && /^systemctl restart ac50/ {
         print "if [ ! -e \"$DIR/rknn/probe-once.done\" ]; then"
         print "    ("
         print "        sleep 30"

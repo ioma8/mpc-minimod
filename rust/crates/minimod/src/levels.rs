@@ -12,31 +12,15 @@
 //! plus 0 or 5 fine steps — never as a fraction of a semitone, which the
 //! semitone slot cannot carry.
 
-use mpc_sample_sdk::state::Global;
+use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
-/// The state the 16 Levels page keeps.
-#[derive(Clone, Copy, Debug)]
-struct State {
-    octave: i32,
-    microtonal: bool,
-}
-
-impl State {
-    const fn new() -> Self {
-        Self {
-            octave: 0,
-            microtonal: false,
-        }
-    }
-}
-
-static STATE: Global<State> = Global::new(State::new());
+static OCTAVE: AtomicI32 = AtomicI32::new(0);
+static MICROTONAL: AtomicBool = AtomicBool::new(false);
 
 /// The 16 Levels octave shift.
 #[must_use]
 pub fn octave() -> i32 {
-    // SAFETY: the UI thread owns this state.
-    unsafe { STATE.with(|state| state.octave) }
+    OCTAVE.load(Ordering::Relaxed)
 }
 
 /// Whether the 16 Levels grid plays half semitones.
@@ -46,29 +30,17 @@ pub fn microtonal() -> bool {
     if crate::native_scale::active() {
         return true;
     }
-    // SAFETY: the UI thread owns this state.
-    unsafe { STATE.with(|state| state.microtonal) }
+    MICROTONAL.load(Ordering::Relaxed)
 }
 
 /// Set the 16 Levels octave shift.
 pub fn set_octave(octave: i32) {
-    // SAFETY: the UI thread owns this state.
-    unsafe { STATE.with_mut(|state| state.octave = octave) };
+    OCTAVE.store(octave, Ordering::Relaxed);
 }
 
 /// Turn the half-semitone grid on or off; returns whether it changed.
 pub fn set_microtonal(on: bool) -> bool {
-    let mut changed = false;
-    // SAFETY: the UI thread owns this state.
-    unsafe {
-        STATE.with_mut(|state| {
-            if state.microtonal != on {
-                state.microtonal = on;
-                changed = true;
-            }
-        });
-    }
-    changed
+    MICROTONAL.swap(on, Ordering::Relaxed) != on
 }
 
 /// Semitones one press moves the row by.
@@ -145,27 +117,19 @@ pub static g_levels_pitch_calls: core::sync::atomic::AtomicU32 =
     core::sync::atomic::AtomicU32::new(0);
 /// Most recent value the firmware pitch hook returned (device test probe).
 #[unsafe(no_mangle)]
-pub static g_levels_pitch_result: core::sync::atomic::AtomicI32 =
-    core::sync::atomic::AtomicI32::new(0);
+pub static g_levels_pitch_result: AtomicI32 = AtomicI32::new(0);
 /// Most recent fine-tune steps the firmware's fine slot received (device probe).
 #[unsafe(no_mangle)]
-pub static g_levels_fine_result: core::sync::atomic::AtomicI32 =
-    core::sync::atomic::AtomicI32::new(0);
+pub static g_levels_fine_result: AtomicI32 = AtomicI32::new(0);
 
 /// Apply the 16 Levels grid and shift to an offset the app computed.
 #[must_use]
-pub fn apply(applied: i32) -> i32 {
+pub fn apply(applied: i32) -> (i32, i32) {
     let pitch = pitch(applied, octave(), microtonal());
-    g_levels_pitch_calls.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-    g_levels_pitch_result.store(pitch.semitones, core::sync::atomic::Ordering::Relaxed);
-    g_levels_fine_result.store(pitch.fine, core::sync::atomic::Ordering::Relaxed);
-    pitch.semitones
-}
-
-/// The fine-tune steps for the same pad, written in the fine-tune slot.
-#[must_use]
-pub fn apply_fine(applied: i32) -> i32 {
-    pitch(applied, octave(), microtonal()).fine
+    g_levels_pitch_calls.fetch_add(1, Ordering::Relaxed);
+    g_levels_pitch_result.store(pitch.semitones, Ordering::Relaxed);
+    g_levels_fine_result.store(pitch.fine, Ordering::Relaxed);
+    (pitch.semitones, pitch.fine)
 }
 
 #[cfg(test)]
