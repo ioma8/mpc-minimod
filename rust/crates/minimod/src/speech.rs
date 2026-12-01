@@ -125,8 +125,9 @@ fn run(generation: usize) {
     {
         let param = libc::sched_param { sched_priority: 0 };
         // SAFETY: the parameter points to a valid SCHED_OTHER configuration for this thread.
-        let result =
-            unsafe { libc::pthread_setschedparam(libc::pthread_self(), libc::SCHED_OTHER, &param) };
+        let result = unsafe {
+            libc::pthread_setschedparam(libc::pthread_self(), libc::SCHED_OTHER, &raw const param)
+        };
         if result != 0 {
             let _session = SESSION_LOCK
                 .lock()
