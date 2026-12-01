@@ -301,6 +301,11 @@ fn physical_release(mut event: PadEvent, surface: Option<SurfaceEvent>) -> PadEv
     {
         event.pad = surface.code;
     }
+    // Some native releases do not name a sample pad. Pair them with the pad
+    // whose press was last forwarded rather than leaving the ledger slot owned.
+    if event.action == PadAction::Release && pad_index(event.pad).is_none() {
+        event.pad = LAST_PAD.load(Ordering::Acquire);
+    }
     event
 }
 
@@ -483,6 +488,8 @@ fn modes() -> Modes {
 
 #[cfg(test)]
 mod tests {
+    use core::sync::atomic::Ordering;
+
     use super::{
         ButtonAction, CcAction, EncoderAction, Modes, State, button_flow, button_with_modes,
         decide_button, decide_cc, encoder_with_modes, route_pad, surface_with_modes,
@@ -590,6 +597,29 @@ mod tests {
             route_pad(&ledger, &last, pad(PadAction::Release, 1), modal).flow,
             Flow::Forward
         );
+    }
+
+    #[test]
+    fn releases_with_an_unset_pad_use_the_last_forwarded_pad() {
+        let ledger = super::PadLedger::new();
+        let last = super::AtomicI32::new(-1);
+        super::LAST_PAD.store(2, Ordering::Release);
+        for _ in 0..crate::pad_ledger::PAD_LEDGER_CAPACITY {
+            let mut press = pad(PadAction::Press, 5);
+            press.pad = 2;
+            let decision = route_pad(&ledger, &last, press, modes());
+            assert_eq!(decision.flow, Flow::Forward);
+            assert!(!ledger.finish_press(2, decision.token, true));
+            let mut release = pad(PadAction::Release, 5);
+            release.pad = -1;
+            let paired = super::physical_release(release, None);
+            assert_eq!(paired.pad, 2);
+            assert_eq!(
+                route_pad(&ledger, &last, paired, modes()).flow,
+                Flow::Forward,
+                "an unset release pad must still free its press"
+            );
+        }
     }
 
     #[test]
