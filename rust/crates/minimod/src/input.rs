@@ -331,12 +331,17 @@ fn route_pad(
                     if !modal {
                         last_pad.store(event.pad, Ordering::Release);
                     }
-                } else {
+                } else if modal {
                     flow = Flow::Consume;
                     accepted = false;
+                } else {
+                    // The ledger is an ownership aid, not an audio gate. If a
+                    // stale press filled every slot, still let this pad play;
+                    // its release is forwarded as an unmatched edge below.
+                    last_pad.store(event.pad, Ordering::Release);
                 }
             }
-            PadAction::Release => flow = ledger.release(pad, event.input, event.source),
+            PadAction::Release => flow = ledger.release(pad, event.input, event.source, !modal),
         }
     } else if event.action == PadAction::Press && !modal {
         last_pad.store(event.pad, Ordering::Release);
@@ -596,6 +601,25 @@ mod tests {
         assert_eq!(
             route_pad(&ledger, &last, pad(PadAction::Release, 1), modal).flow,
             Flow::Forward
+        );
+    }
+
+    #[test]
+    fn a_full_ledger_does_not_silence_a_pad() {
+        let ledger = super::PadLedger::new();
+        let last = super::AtomicI32::new(-1);
+        for _ in 0..crate::pad_ledger::PAD_LEDGER_CAPACITY {
+            let decision = route_pad(&ledger, &last, pad(PadAction::Press, 5), modes());
+            assert_eq!(decision.flow, Flow::Forward);
+            assert!(!ledger.finish_press(0, decision.token, true));
+        }
+        let press = route_pad(&ledger, &last, pad(PadAction::Press, 5), modes());
+        assert_eq!(press.flow, Flow::Forward, "a full ledger must still play");
+        assert_eq!(press.token, 0);
+        assert_eq!(
+            route_pad(&ledger, &last, pad(PadAction::Release, 5), modes()).flow,
+            Flow::Forward,
+            "the unowned release must still reach the app"
         );
     }
 

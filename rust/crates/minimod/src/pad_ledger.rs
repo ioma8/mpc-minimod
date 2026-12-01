@@ -227,7 +227,13 @@ impl PadLedger {
     }
 
     /// Claim the oldest matching press, or consume an unmatched release.
-    pub(crate) fn release(&self, pad: usize, input: usize, source: i32) -> Flow {
+    pub(crate) fn release(
+        &self,
+        pad: usize,
+        input: usize,
+        source: i32,
+        forward_unmatched: bool,
+    ) -> Flow {
         let Some(slots) = self.slots.get(pad) else {
             return Flow::Consume;
         };
@@ -294,7 +300,11 @@ impl PadLedger {
                 );
             }
         }
-        Flow::Consume
+        if forward_unmatched {
+            Flow::Forward
+        } else {
+            Flow::Consume
+        }
     }
 
     /// Claim one forwarded press for a synthetic release when closing a mode.
@@ -376,9 +386,9 @@ mod tests {
         let ledger = PadLedger::new();
         assert!(press(&ledger, 3, 10, 1, true));
         assert!(press(&ledger, 3, 20, 1, false));
-        assert_eq!(ledger.release(3, 20, 1), Flow::Consume);
-        assert_eq!(ledger.release(3, 10, 1), Flow::Forward);
-        assert_eq!(ledger.release(3, 10, 1), Flow::Consume);
+        assert_eq!(ledger.release(3, 20, 1, false), Flow::Consume);
+        assert_eq!(ledger.release(3, 10, 1, false), Flow::Forward);
+        assert_eq!(ledger.release(3, 10, 1, false), Flow::Consume);
     }
 
     #[test]
@@ -387,7 +397,7 @@ mod tests {
         for _ in 0..PER_PAD {
             assert!(press(&ledger, 2, 10, 5, true), "press slot available");
             assert_eq!(
-                ledger.release(2, 11, 5),
+                ledger.release(2, 11, 5, false),
                 Flow::Forward,
                 "the release must pair even when its input id changed"
             );
@@ -403,8 +413,8 @@ mod tests {
         let ledger = PadLedger::new();
         assert!(press(&ledger, 4, 9, 0, true));
         // The firmware reports the note-off with source 1 after a source 0 press.
-        assert_eq!(ledger.release(4, 9, 1), Flow::Forward);
-        assert_eq!(ledger.release(4, 9, 1), Flow::Consume);
+        assert_eq!(ledger.release(4, 9, 1, false), Flow::Forward);
+        assert_eq!(ledger.release(4, 9, 1, false), Flow::Consume);
     }
 
     #[test]
@@ -412,8 +422,8 @@ mod tests {
         let ledger = PadLedger::new();
         assert!(press(&ledger, 4, 9, 0, true));
         assert!(press(&ledger, 4, 9, 5, true));
-        assert_eq!(ledger.release(4, 9, 5), Flow::Forward);
-        assert_eq!(ledger.release(4, 9, 1), Flow::Forward);
+        assert_eq!(ledger.release(4, 9, 5, false), Flow::Forward);
+        assert_eq!(ledger.release(4, 9, 1, false), Flow::Forward);
     }
 
     #[test]
@@ -421,10 +431,10 @@ mod tests {
         let ledger = PadLedger::new();
         assert!(press(&ledger, 0, 1, 7, true));
         assert!(press(&ledger, 0, 1, 7, false));
-        assert_eq!(ledger.release(0, 1, 7), Flow::Forward);
+        assert_eq!(ledger.release(0, 1, 7, false), Flow::Forward);
         assert!(press(&ledger, 0, 1, 7, true));
-        assert_eq!(ledger.release(0, 1, 7), Flow::Consume);
-        assert_eq!(ledger.release(0, 1, 7), Flow::Forward);
+        assert_eq!(ledger.release(0, 1, 7, false), Flow::Consume);
+        assert_eq!(ledger.release(0, 1, 7, false), Flow::Forward);
     }
 
     #[test]
@@ -433,14 +443,14 @@ mod tests {
         assert!(press(&ledger, 2, 4, 5, true));
         let slot = &ledger.slots[2][0];
         let stale = slot.state.load(Ordering::Acquire);
-        assert_eq!(ledger.release(2, 4, 5), Flow::Forward);
+        assert_eq!(ledger.release(2, 4, 5, false), Flow::Forward);
         assert!(press(&ledger, 2, 4, 5, true));
         assert!(
             slot.state
                 .compare_exchange(stale, FREE, Ordering::AcqRel, Ordering::Acquire)
                 .is_err()
         );
-        assert_eq!(ledger.release(2, 4, 5), Flow::Forward);
+        assert_eq!(ledger.release(2, 4, 5, false), Flow::Forward);
     }
 
     #[test]
@@ -458,9 +468,9 @@ mod tests {
         }
         assert!(!press(&ledger, 2, 99, 5, true));
         for input in 0..PER_PAD {
-            assert_eq!(ledger.release(2, input, 5), Flow::Forward);
+            assert_eq!(ledger.release(2, input, 5, false), Flow::Forward);
         }
-        assert_eq!(ledger.release(2, 99, 5), Flow::Consume);
+        assert_eq!(ledger.release(2, 99, 5, false), Flow::Consume);
     }
 
     #[test]
@@ -470,20 +480,20 @@ mod tests {
         let claim = ledger.take_forwarded().expect("forwarded press");
         assert_eq!(claim.input, 77);
         assert_eq!(claim.source, -4);
-        assert_eq!(ledger.release(5, 77, -4), Flow::Consume);
+        assert_eq!(ledger.release(5, 77, -4, false), Flow::Consume);
         ledger.finish_forced(&claim);
         assert!(ledger.take_forwarded().is_none());
         assert!(press(&ledger, 5, 77, -4, true));
-        assert_eq!(ledger.release(5, 77, -4), Flow::Forward);
+        assert_eq!(ledger.release(5, 77, -4, false), Flow::Forward);
     }
 
     #[test]
     fn release_before_native_press_returns_gets_a_synthetic_release() {
         let ledger = PadLedger::new();
         let token = ledger.press(1, 2, 3, true).expect("press accepted");
-        assert_eq!(ledger.release(1, 2, 3), Flow::Consume);
+        assert_eq!(ledger.release(1, 2, 3, false), Flow::Consume);
         assert!(ledger.finish_press(1, token, true));
-        assert_eq!(ledger.release(1, 2, 3), Flow::Consume);
+        assert_eq!(ledger.release(1, 2, 3, false), Flow::Consume);
     }
 
     #[test]
@@ -512,7 +522,7 @@ mod tests {
         let ledger = PadLedger::new();
         let slot = &ledger.slots[1][0];
         slot.state.store(tagged(42, WRITING), Ordering::Release);
-        assert_eq!(ledger.release(1, 123, 42), Flow::Consume);
+        assert_eq!(ledger.release(1, 123, 42, false), Flow::Consume);
         assert_eq!(
             slot.state.load(Ordering::Acquire),
             tagged(42, EARLY_RELEASE)
