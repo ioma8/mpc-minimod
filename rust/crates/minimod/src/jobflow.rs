@@ -5,7 +5,6 @@
 //! `TASK` is the feature's only handle — it is not a result slot or a flag.
 
 use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::ffi::CString;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::actions::{Action, Job};
@@ -13,8 +12,12 @@ use crate::backend::bass::Kind;
 use crate::paint::{self, show_toast};
 use crate::{pads, selection, status};
 use mpc_sample_sdk::platform::extract;
-use mpc_sample_sdk::platform::selection::AudioReadError;
 use mpc_sample_sdk::task::{Task, TaskError};
+
+mod report;
+
+pub use report::action_name;
+use report::{Report, cancelled, success, write_failed};
 
 /// The one render the UI has started and not finished.
 static TASK: Mutex<Option<Task<Job>>> = Mutex::new(None);
@@ -22,42 +25,9 @@ static TASK: Mutex<Option<Task<Job>>> = Mutex::new(None);
 static JOB_KIND: AtomicI32 = AtomicI32::new(0);
 /// The semitone offset of the running synth render.
 static JOB_NOTE: AtomicI32 = AtomicI32::new(0);
-/// One failure: what to put in the status line and what to toast.
-#[derive(Clone, Copy)]
-struct Report {
-    /// The complete status line.
-    status: &'static str,
-    /// Whether `status` is the whole line, rather than `"<action>: <status>"`.
-    raw: bool,
-    toast: &'static str,
-}
-
 /// Lock the feature's task slot, recovering from a poisoned mutex.
 fn task_slot() -> MutexGuard<'static, Option<Task<Job>>> {
     TASK.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Cancel text for an action.
-fn cancelled(action: Action) -> Report {
-    if action == Action::Bass {
-        Report {
-            raw: false,
-            status: "cancelled",
-            toast: "Synth cancelled",
-        }
-    } else if action.is_effect() {
-        Report {
-            raw: false,
-            status: "cancelled",
-            toast: "Effect cancelled",
-        }
-    } else {
-        Report {
-            raw: false,
-            status: "cancelled",
-            toast: "HPSS cancelled",
-        }
-    }
 }
 
 /// Whether the job produced usable buffers.
@@ -97,73 +67,6 @@ fn room_for_pads(job: &Job, effect: bool) -> Result<(), Report> {
             toast: "HPSS: need 2 pads",
         }
     })
-}
-
-/// The name an action shows in the status line.
-#[must_use]
-pub fn action_name(action: Action) -> &'static str {
-    match action {
-        Action::Reverb => "Reverb",
-        Action::Vinyl => "Vinyl",
-        Action::LoFi => "Lo-Fi",
-        Action::Bass => "Synth",
-        Action::Split => "HPSS",
-    }
-}
-
-/// The names the split gives its two pads.
-fn split_names() -> [&'static core::ffi::CStr; 2] {
-    [c"HPSS Harmonic", c"HPSS Percussive"]
-}
-
-/// The name the Extract command gives one effect's pad.
-fn effect_name(action: Action) -> Option<&'static core::ffi::CStr> {
-    match action {
-        Action::Reverb => Some(c"Reverb"),
-        Action::Vinyl => Some(c"Vinyl"),
-        Action::LoFi => Some(c"Lo-Fi"),
-        Action::Split | Action::Bass => None,
-    }
-}
-
-/// The names of the synth characters' rendered C2 notes.
-fn synth_names() -> [&'static core::ffi::CStr; 8] {
-    [
-        c"Bass C2",
-        c"Piano C2",
-        c"Pads C2",
-        c"Lead C2",
-        c"Bells C2",
-        c"Strings C2",
-        c"Voice C2",
-        c"Organ C2",
-    ]
-}
-
-/// The display names used when a non-C2 note is rendered.
-const SYNTH_LABELS: [&str; 8] = [
-    "Bass", "Piano", "Pads", "Lead", "Bells", "Strings", "Voice", "Organ",
-];
-
-/// The sample name for a character and semitone offset.
-fn synth_name(kind: Kind, note: i32) -> &'static core::ffi::CStr {
-    // The SDK retains names for the life of the process; reuse each name.
-    static NAMES: Mutex<Vec<&'static core::ffi::CStr>> = Mutex::new(Vec::new());
-    if note == 0 {
-        return synth_names()[kind.index()];
-    }
-    let text = format!(
-        "{} {}",
-        SYNTH_LABELS[kind.index()],
-        crate::backend::bass::note_name(note)
-    );
-    let mut names = NAMES.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(name) = names.iter().find(|name| name.to_bytes() == text.as_bytes()) {
-        return name;
-    }
-    let name = Box::leak(CString::new(text).unwrap_or_default().into_boxed_c_str());
-    names.push(name);
-    name
 }
 
 /// Write one rendered buffer through the app's Extract command.
@@ -225,18 +128,6 @@ fn trim_reverb_tail(pad: i32, frames: usize) {
     unsafe { crate::control::set_trim_end(pad, end) };
 }
 
-fn write_failed(action: Action) -> Report {
-    Report {
-        raw: false,
-        status: "output failed",
-        toast: if action == Action::Bass {
-            "Synth: write failed"
-        } else {
-            "Effect: write failed"
-        },
-    }
-}
-
 /// Write an effect or synth take to a pad.
 fn extract_take(job: &Job) -> Result<(), Report> {
     let action = Action::from_code(job.kind).unwrap_or(Action::Split);
@@ -245,9 +136,9 @@ fn extract_take(job: &Job) -> Result<(), Report> {
     };
     let name = if action == Action::Bass {
         let kind = Kind::from_index(JOB_KIND.load(Ordering::Acquire));
-        synth_name(kind, JOB_NOTE.load(Ordering::Acquire))
+        report::synth_name(kind, JOB_NOTE.load(Ordering::Acquire))
     } else {
-        let Some(name) = effect_name(action) else {
+        let Some(name) = report::effect_name(action) else {
             return Err(Report {
                 raw: false,
                 status: "output failed",
@@ -302,14 +193,32 @@ fn extract_split(job: &Job) -> Result<(), Report> {
         });
     };
     let frames = u32::try_from(harmonic.frames).unwrap_or(job.frames);
-    if extract_one(job, harmonic, split_names()[0], frames, frames, None).is_none() {
+    if extract_one(
+        job,
+        harmonic,
+        report::split_names()[0],
+        frames,
+        frames,
+        None,
+    )
+    .is_none()
+    {
         return Err(Report {
             raw: true,
             status: "HPSS: first output failed",
             toast: "HPSS: write failed",
         });
     }
-    if extract_one(job, percussive, split_names()[1], frames, frames, None).is_none() {
+    if extract_one(
+        job,
+        percussive,
+        report::split_names()[1],
+        frames,
+        frames,
+        None,
+    )
+    .is_none()
+    {
         return Err(Report {
             raw: true,
             status: "HPSS: harmonic only (second failed)",
@@ -320,28 +229,6 @@ fn extract_split(job: &Job) -> Result<(), Report> {
 }
 
 /// The success line for an action.
-fn success(job: &Job) -> Report {
-    let action = Action::from_code(job.kind).unwrap_or(Action::Split);
-    if action == Action::Split {
-        Report {
-            raw: true,
-            status: "HPSS: harmonic + percussive created",
-            toast: "HPSS done",
-        }
-    } else {
-        Report {
-            raw: false,
-            status: "copy created",
-            toast: match action {
-                Action::Reverb => "Reverb done",
-                Action::Vinyl => "Vinyl done",
-                Action::LoFi => "Lo-Fi done",
-                _ => "Synth saved",
-            },
-        }
-    }
-}
-
 /// Check, extract and report one finished job.
 fn finalize(job: &Job, screen: usize) -> Report {
     let action = Action::from_code(job.kind).unwrap_or(Action::Split);
@@ -414,59 +301,6 @@ fn finalize(job: &Job, screen: usize) -> Report {
 }
 
 /// The text for an unavailable input.
-fn read_error(action: Action, error: AudioReadError) -> Report {
-    let effect = action.is_effect();
-    match error {
-        AudioReadError::NoPath => Report {
-            raw: false,
-            status: "no exact WAV file",
-            toast: if effect {
-                "Effect: no WAV"
-            } else {
-                "HPSS: no WAV"
-            },
-        },
-        AudioReadError::DecodeFailed => Report {
-            raw: false,
-            status: "cannot decode WAV",
-            toast: if effect {
-                "Effect: bad WAV"
-            } else {
-                "HPSS: bad WAV"
-            },
-        },
-        AudioReadError::LengthMismatch => Report {
-            raw: false,
-            status: "sample length changed",
-            toast: if effect {
-                "Effect: bad sample"
-            } else {
-                "HPSS: bad sample"
-            },
-        },
-        AudioReadError::Stale => Report {
-            raw: false,
-            status: "sample changed; cancelled",
-            toast: if effect {
-                "Effect cancelled"
-            } else {
-                "HPSS cancelled"
-            },
-        },
-    }
-}
-
-/// Tell the user why a start failed.
-fn fail(action: Action, report: Report) {
-    if report.raw {
-        status::set_status(report.status);
-    } else {
-        status::set_prefixed(action_name(action), report.status);
-    }
-    show_toast(report.toast);
-    crate::ui::minimod_repaint_screen();
-}
-
 /// The last pad the user pressed is preferred when it is empty; otherwise use
 /// the first empty pad available on the live surface or program.
 fn free_destination(surface: usize, program: usize, last: i32) -> Option<usize> {
@@ -501,7 +335,7 @@ pub fn start(
     let current = unsafe { selection::current(screen) };
     let source = if action == Action::Bass {
         let Some(program) = selection::page_state(screen).and_then(selection::program) else {
-            fail(
+            report::fail(
                 action,
                 Report {
                     raw: false,
@@ -517,7 +351,7 @@ pub fn start(
             crate::control::surface()
         };
         let Some(destination) = free_destination(surface, program, last_pad) else {
-            fail(
+            report::fail(
                 action,
                 Report {
                     raw: false,
@@ -536,7 +370,7 @@ pub fn start(
         job
     } else {
         let Some(source) = current else {
-            fail(
+            report::fail(
                 action,
                 Report {
                     raw: false,
@@ -559,7 +393,7 @@ pub fn start(
         match unsafe { source.read_current() } {
             Ok(audio) => job.input = audio,
             Err(error) => {
-                fail(action, read_error(action, error));
+                report::fail(action, report::read_error(action, error));
                 return false;
             }
         }
@@ -749,7 +583,8 @@ pub fn menu_activate(event: &[u8; 16], last_pad: i32, surface: usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::{action_name, broken, cancelled, success, write_failed};
+    use super::report::{cancelled, success, write_failed};
+    use super::{action_name, broken};
     use crate::actions::Job;
     use mpc_sample_sdk::render::RenderOutput;
 
@@ -809,13 +644,22 @@ mod tests {
 
 #[cfg(test)]
 mod note_name_tests {
-    use super::synth_name;
+    use super::report;
     use crate::backend::bass::Kind;
 
     #[test]
     fn a_non_c2_render_names_its_note() {
-        assert_eq!(synth_name(Kind::Bass, 0).to_str().unwrap(), "Bass C2");
-        assert_eq!(synth_name(Kind::Bass, 8).to_str().unwrap(), "Bass G#2");
-        assert_eq!(synth_name(Kind::Pads, -8).to_str().unwrap(), "Pads E1");
+        assert_eq!(
+            report::synth_name(Kind::Bass, 0).to_str().unwrap(),
+            "Bass C2"
+        );
+        assert_eq!(
+            report::synth_name(Kind::Bass, 8).to_str().unwrap(),
+            "Bass G#2"
+        );
+        assert_eq!(
+            report::synth_name(Kind::Pads, -8).to_str().unwrap(),
+            "Pads E1"
+        );
     }
 }

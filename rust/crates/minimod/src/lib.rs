@@ -17,6 +17,7 @@ pub mod backend;
 pub(crate) mod bass_page;
 pub(crate) mod buttons;
 pub mod cfg;
+pub(crate) mod dispatch;
 pub(crate) mod input;
 pub mod jobflow;
 pub mod levels;
@@ -29,11 +30,13 @@ pub mod overlay;
 pub(crate) mod pad_layout;
 mod pad_ledger;
 pub(crate) mod recent;
+pub(crate) mod repaint;
 pub(crate) mod routing;
 pub mod settings;
 pub mod spectral;
 pub mod spectral_machine;
 pub(crate) mod tuning;
+pub(crate) mod view_restore;
 #[cfg(all(feature = "dictation", feature = "dictation-rknn"))]
 compile_error!("enable only one dictation backend");
 #[cfg(any(feature = "dictation", feature = "dictation-rknn"))]
