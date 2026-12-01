@@ -1,0 +1,13 @@
+*
+!rust/
+!rust/**
+rust/target/
+rust/vendor/
+!mod/
+!mod/build.sh
+!mod/tools/
+!mod/tools/resolve_sdk.py
+!mod/moonshine/
+!mod/moonshine/build.sh
+!mod/moonshine/worker.cpp
+**/__pycache__/

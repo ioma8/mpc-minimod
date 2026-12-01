@@ -16,7 +16,11 @@ download() {
     if [ ! -f "$path" ]; then
         curl --fail --location --silent --show-error "$url" --output "$path"
     fi
-    actual=$(shasum -a 256 "$path" | awk '{print $1}')
+    if command -v sha256sum >/dev/null 2>&1; then
+        actual=$(sha256sum "$path" | awk '{print $1}')
+    else
+        actual=$(shasum -a 256 "$path" | awk '{print $1}')
+    fi
     [ "$actual" = "$sha" ] || {
         echo "SHA-256 mismatch for $path" >&2
         exit 1
@@ -44,15 +48,20 @@ cp "$BUILD/lib/libmoonshine.so" "$BUILD/lib/libonnxruntime.so.1" \
     "$BUNDLE/lib/"
 cp "$HERE/worker.cpp" "$BUILD/worker.cpp"
 
-docker build --platform linux/arm64 -t minimod-moonshine-builder:0.1.6 \
-    -f "$HERE/Dockerfile.builder" "$HERE"
-docker run --rm --platform linux/arm64 \
-    -v "$MOD/build:/build" minimod-moonshine-builder:0.1.6 \
-    g++ -std=c++17 -O3 -mcpu=cortex-a55 \
-    -I/build/moonshine/include \
-    /build/moonshine/worker.cpp \
-    -L/build/moonshine/lib -Wl,-rpath,'$ORIGIN/lib' -lmoonshine \
-    -o /build/moonshine-bundle/autorun/moonshine/minimod-moonshine
+set -- -std=c++17 -O3 -mcpu=cortex-a55 \
+    -Imoonshine/include moonshine/worker.cpp \
+    -Lmoonshine/lib -Wl,-rpath,'$ORIGIN/lib' -lmoonshine \
+    -o moonshine-bundle/autorun/moonshine/minimod-moonshine
+
+if [ "${MINIMOD_MOONSHINE_NATIVE_BUILD:-0}" = 1 ]; then
+    (cd "$MOD/build" && g++ "$@")
+else
+    docker build --platform linux/arm64 -t minimod-moonshine-builder:0.1.6 \
+        -f "$HERE/Dockerfile.builder" "$HERE"
+    docker run --rm --platform linux/arm64 \
+        -v "$MOD/build:/build" -w /build minimod-moonshine-builder:0.1.6 \
+        g++ "$@"
+fi
 
 file "$BUNDLE/minimod-moonshine"
 ls -lh "$BUNDLE/minimod-moonshine" "$BUNDLE/lib"/* "$BUNDLE/model"/*

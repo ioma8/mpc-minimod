@@ -44,7 +44,7 @@ Sample mod:
 [hands-on guide](https://github.com/ioma8/mpc-sample-sdk/blob/main/docs/README.md).
 
 The SDK ships a ready-to-use **`build-mod.sh`**; minimod's `mod/build.sh` is a
-thin wrapper around it. Install `uv` and `zig` first. The optional dictation
+thin wrapper around it. For a host build, install `uv` and `zig` first. The optional dictation
 build downloads Moonshine Tiny English's quantized model (about 43 MB) and
 bundles it with its ARM64 runtime. First-time builds need network access.
 Build from the root:
@@ -117,13 +117,13 @@ it resets to Off on every start. Details:
 
 ## Install
 
-1. Download **`minimod.zip`** or **`minimod-dictation.zip`** (includes voice
-   project names) from the [latest release](https://github.com/ioma8/mpc-minimod/releases/latest).
-2. Unzip it and copy the `autorun` folder to the **top level** of the SD card —
-   not inside another folder.
+1. Download the ZIP for your firmware and dictation preference from the
+   [latest release](https://github.com/ioma8/mpc-minimod/releases/latest).
+2. Extract the ZIP contents directly to the **top level** of the SD card,
+   including the `autorun` folder and the top-level `autorun.sh`.
 3. Put the card in the MPC Sample and power it on.
 
-To go back to stock, delete `autorun` from the card (or boot without the card).
+To go back to stock, remove `autorun` and `autorun.sh` from the card, or boot without it.
 
 ## Building
 
@@ -140,6 +140,26 @@ That writes the release packages `mod/build/minimod.zip` and
 
 The build is delegated to the SDK's `build-mod.sh`; minimod does not maintain a
 second copy of the cross-compile, strip, glibc or autorun logic.
+
+### Docker release builds
+
+From the repository root, Docker Buildx builds and exports all four release ZIPs
+under `dist/`.
+
+```sh
+docker buildx bake
+docker buildx bake minimod-1-4-dictation  # build only one package
+```
+
+| Firmware | Without dictation | With Moonshine dictation |
+| --- | --- | --- |
+| 1.3.0.12 | `minimod-1-3-standard` | `minimod-1-3-dictation` |
+| 1.4.0.8 | `minimod-1-4-standard` | `minimod-1-4-dictation` |
+
+The builder runs on Linux ARM64. On x86-64, Docker needs ARM64 emulation.
+The GitHub Actions **Release builds** workflow runs the same command on an ARM64
+runner for `v*` tags and manual runs. Download the four ZIPs from that run's
+`minimod-release-packages` artifact.
 
 ### Firmware profile
 
