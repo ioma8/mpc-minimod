@@ -5,6 +5,8 @@
 //! helpers, and the result is applied through the app's control surface so the
 //! page redraws its waveform exactly as if the user had moved the markers.
 
+#[cfg(feature = "fw-1-3")]
+use crate::pads;
 use crate::paint;
 use crate::paths;
 use crate::sample;
