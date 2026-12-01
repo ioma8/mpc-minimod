@@ -20,7 +20,7 @@ const RKNN_DIR_ENV: &str = "MINIMOD_RKNN_DIR";
 const RKNN_WORKER_ENV: &str = "MINIMOD_RKNN_WORKER";
 #[cfg(feature = "dictation-rknn")]
 const RKNN_LIB_DIR_ENV: &str = "MINIMOD_RKNN_LIB_DIR";
-/// Where a worker's stderr is kept for the status line and the journal.
+/// Where a worker's stderr is kept for diagnostics.
 const WORKER_ERROR_LOG: &str = "/run/minimod-worker.stderr";
 /// The longest line a worker may send.
 const MAX_WORKER_LINE: usize = 1 << 20;
@@ -73,7 +73,7 @@ pub(crate) fn warm() -> Result<(), String> {
 }
 
 /// Transcribe one 16 kHz take and return a cleaned file name.
-pub(crate) fn transcribe(audio: &[f32]) -> Result<String, String> {
+pub(crate) fn transcribe(audio: &[f32]) -> Result<Option<String>, String> {
     #[cfg(feature = "dictation-rknn")]
     {
         let mut workers = rknn_worker()?;
@@ -96,14 +96,7 @@ pub(crate) fn transcribe(audio: &[f32]) -> Result<String, String> {
     }
 }
 
-/// The tail of the worker's stderr, for a status line.
-pub(crate) fn error_tail() -> Option<String> {
-    let text = std::fs::read_to_string(WORKER_ERROR_LOG).ok()?;
-    let line = text.lines().rev().find(|line| !line.trim().is_empty())?;
-    Some(line.trim().chars().take(120).collect())
-}
-
-/// The tail of a worker's stderr, from its log file.
+/// Keep worker stderr separate from the model's line protocol.
 fn worker_error_log() -> Stdio {
     std::fs::OpenOptions::new()
         .create(true)
@@ -166,16 +159,17 @@ fn rknn_worker() -> Result<std::sync::MutexGuard<'static, Option<RknnWorker>>, S
         let directory = std::env::var_os(RKNN_DIR_ENV)
             .map(std::path::PathBuf::from)
             .ok_or_else(|| format!("missing {RKNN_DIR_ENV}"))?;
-        let executable = std::env::var_os(RKNN_WORKER_ENV)
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| directory.join("minimod-whisper-rknn"));
+        let executable = std::env::var_os(RKNN_WORKER_ENV).map_or_else(
+            || directory.join("minimod-whisper-rknn"),
+            std::path::PathBuf::from,
+        );
         let library_directory = std::env::var_os(RKNN_LIB_DIR_ENV)
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| directory.join("lib"));
+            .map_or_else(|| directory.join("lib"), std::path::PathBuf::from);
         let model_directory = directory.join("model");
-        let library_path = std::env::var_os("LD_LIBRARY_PATH")
-            .map(|path| format!("{}:{}", library_directory.display(), path.to_string_lossy()))
-            .unwrap_or_else(|| library_directory.display().to_string());
+        let library_path = std::env::var_os("LD_LIBRARY_PATH").map_or_else(
+            || library_directory.display().to_string(),
+            |path| format!("{}:{}", library_directory.display(), path.to_string_lossy()),
+        );
         let mut child = std::process::Command::new(executable)
             .current_dir(&directory)
             .arg(model_directory.join("whisper_encoder_tiny.en_20s.rknn"))
@@ -250,15 +244,11 @@ fn send_audio(
 }
 
 /// Turn `OK|text` / `ERR|reason` into a cleaned name or an error.
-fn parse_response(response: &str, backend: &str) -> Result<String, String> {
+fn parse_response(response: &str, backend: &str) -> Result<Option<String>, String> {
     let response = response.trim_end();
     if let Some(text) = response.strip_prefix("OK|") {
         let name = clean_name(text);
-        if name.is_empty() {
-            Err("no speech recognized".to_owned())
-        } else {
-            Ok(name)
-        }
+        Ok((!name.is_empty()).then_some(name))
     } else if let Some(error) = response.strip_prefix("ERR|") {
         Err(error.to_owned())
     } else {

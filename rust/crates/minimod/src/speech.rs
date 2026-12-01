@@ -55,6 +55,7 @@ pub(crate) fn on_button(event: &ButtonEvent) -> bool {
     ) {
         SAMPLE_RECORD_KEY_OWNED.store(true, Ordering::Release);
         if SESSION.load(Ordering::Acquire) {
+            capture::cancel();
             STOP_REQUESTED.store(true, Ordering::Release);
             crate::status::set_status("Voice: transcribing...");
             crate::ui::request_repaint();
@@ -141,9 +142,14 @@ fn run(generation: usize) {
         }
     }
     if let Err(error) = backend::warm() {
-        crate::status::set_status(&format!("Voice: {error}"));
+        eprintln!("minimod voice: {error}");
     }
-    let result = capture_audio(generation).and_then(|audio| backend::transcribe(&audio));
+    let result = capture_audio(generation).and_then(|audio| {
+        backend::transcribe(&audio).map_err(|error| {
+            eprintln!("minimod voice: {error}");
+            "transcription failed"
+        })
+    });
     let _session = SESSION_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -159,22 +165,19 @@ fn run(generation: usize) {
         return;
     }
     match result {
-        Ok(name) => match CString::new(name) {
+        Ok(Some(name)) => match CString::new(name) {
             Ok(text) => {
                 editor::set_pending(text);
                 crate::status::set_status("Voice: name ready");
             }
             Err(_) => crate::status::set_status("Voice: invalid name"),
         },
+        Ok(None) => {
+            crate::status::set_status("Voice: no speech recognized");
+            ERROR.store(true, Ordering::Release);
+        }
         Err(error) => {
-            let mut message = format!("Voice: {error}");
-            if let Some(tail) = backend::error_tail() {
-                message.push(' ');
-                message.push('(');
-                message.push_str(&tail);
-                message.push(')');
-            }
-            crate::status::set_status(&message);
+            crate::status::set_prefixed("Voice", error);
             ERROR.store(true, Ordering::Release);
         }
     }
@@ -182,7 +185,7 @@ fn run(generation: usize) {
     crate::ui::request_repaint();
 }
 
-fn capture_audio(generation: usize) -> Result<Vec<f32>, String> {
+fn capture_audio(generation: usize) -> Result<Vec<f32>, &'static str> {
     while !STOP_REQUESTED.load(Ordering::Acquire)
         && capture::frames() < capture::MAX_SOURCE_FRAMES
         && GENERATION.load(Ordering::Acquire) == generation
@@ -193,15 +196,15 @@ fn capture_audio(generation: usize) -> Result<Vec<f32>, String> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if GENERATION.load(Ordering::Acquire) != generation {
-        return Err("cancelled".to_owned());
+        return Err("cancelled");
     }
     capture::freeze();
     crate::ui::request_repaint();
     STOP_REQUESTED.store(false, Ordering::Release);
-    // The capture is frozen (no writer, session still active); the copy does
-    // not need the session lock and must not block the UI thread's next start.
+    let recording = capture::snapshot();
     drop(session);
-    capture::snapshot()
+    let (source, rate) = recording?;
+    capture::prepare_audio(&source, rate)
 }
 
 /// Called by the SDK after the firmware's ALSA read succeeds.
