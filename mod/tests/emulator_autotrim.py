@@ -198,8 +198,9 @@ def main():
     print(f'PASS clear: {start}..{end}')
 
     assert int(ssh('pidof "MPC Sample"').split()[0]) == pid, 'App restarted'
-    # On another Sample screen the shortcut must not be armed, so STOP reaches
-    # the app instead of consuming and trimming.
+    # AutoTrim resolves the selected sample from the live Sample page, so it is
+    # armed on every Sample sub-page. The old latched trim-tab flag was dropped
+    # because a plain B3 cleared it and some sub-pages never set it again.
     press('SCREEN 2')
     time.sleep(.2)
     before = bounds()
@@ -209,9 +210,13 @@ def main():
     control('SHIFT', 'release')
     time.sleep(.15)
     after = bounds()
-    assert after == before, f'STOP trimmed off the trim screen: {before} -> {after}'
+    assert after != before, f'STOP did not trim on another Sample sub-page: {before}'
+    assert 0 <= after[0] < after[1] <= frames - 1, f'bad bounds after sub-page trim: {after}'
+    assert after[1] < frames - 1 or after[0] > 0, f'sub-page trim changed nothing: {after}'
+    assert after[2] == after[0], f'sub-page start mirror {after[2]} != {after[0]}'
+    print(f'PASS sub-page: {before} -> {after}')
 
-    print('PASS: cycle, tightening, clear, start mirror, no restart')
+    print('PASS: cycle, tightening, clear, start mirror, sub-page, no restart')
 
 
 if __name__ == '__main__':
