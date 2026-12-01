@@ -272,43 +272,49 @@ fn worker_read_line(output: &mut ChildStdout, timeout_ms: i32) -> Result<String,
 }
 
 fn read_line_fd(fd: std::os::fd::RawFd, timeout_ms: i32) -> Result<String, String> {
-    let mut line = Vec::new();
     let deadline = std::time::Instant::now()
-        + std::time::Duration::from_millis(u64::try_from(timeout_ms).unwrap_or(0));
+        + std::time::Duration::from_millis(u64::try_from(timeout_ms.max(1)).unwrap_or(30_000));
+    let mut line = Vec::new();
     loop {
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
         if remaining.is_zero() {
             return Err("worker response timed out".to_owned());
         }
-        let mut poll = libc::pollfd {
+        let mut descriptor = libc::pollfd {
             fd,
-            events: libc::POLLIN,
+            events: libc::POLLIN | libc::POLLHUP | libc::POLLERR,
             revents: 0,
         };
-        let timeout = i32::try_from(remaining.as_millis()).unwrap_or(i32::MAX);
-        // SAFETY: one initialized pollfd for the duration of the call.
-        let ready = unsafe { libc::poll(&raw mut poll, 1, timeout) };
-        if ready < 0 {
-            return Err("worker poll failed".to_owned());
-        }
+        let wait = i32::try_from(remaining.as_millis()).unwrap_or(i32::MAX);
+        // SAFETY: `descriptor` is one initialized pollfd for the call.
+        let ready = unsafe { libc::poll(&raw mut descriptor, 1, wait) };
         if ready == 0 {
             return Err("worker response timed out".to_owned());
         }
-        let mut byte = [0_u8; 1];
-        // SAFETY: the descriptor is the worker's stdout and `byte` is one byte.
-        let got = unsafe { libc::read(fd, byte.as_mut_ptr().cast(), 1) };
+        if ready < 0 {
+            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err("worker poll failed".to_owned());
+        }
+        let mut chunk = [0_u8; 2048];
+        // SAFETY: `chunk` is a valid writable buffer of that length.
+        let got = unsafe { libc::read(fd, chunk.as_mut_ptr().cast(), chunk.len()) };
+        if got < 0 {
+            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err("worker read failed".to_owned());
+        }
         if got == 0 {
             return Err("worker stopped".to_owned());
         }
-        if got < 0 {
-            return Err("worker read failed".to_owned());
-        }
-        if byte[0] == b'\n' {
-            return String::from_utf8(line).map_err(|_| "worker sent invalid text".to_owned());
-        }
-        line.push(byte[0]);
+        line.extend_from_slice(&chunk[..usize::try_from(got).unwrap_or(0)]);
         if line.len() > MAX_WORKER_LINE {
             return Err("worker response too long".to_owned());
+        }
+        if let Some(end) = line.iter().position(|byte| *byte == b'\n') {
+            return Ok(String::from_utf8_lossy(&line[..end]).into_owned());
         }
     }
 }
