@@ -17,13 +17,12 @@ A minimal mod for the Akai MPC Sample (firmware 1.3.0.12), delivered as an SD
 | --- | --- | --- | --- |
 | 1 | pitch shift in 16 Levels, ±8 semitones (half the pad grid) | `PLUS` / `MINUS` | verified on device |
 | 2 | AutoTrim of the selected pad's sample | `SHIFT` + `STOP` | trim cycle and marker refresh verified in emulator |
-| 3 | AutoTrim soft-key caption | `SHIFT` held on the Sample page | verified; hidden in Chop mode |
-| 4 | SAMPLE OPTIONS → HPSS split onto two pads | `SHIFT` + `DATA`, then `DATA` | emulator-verified; see [HPSS](../docs/FEATURES.md#hpss) |
-| 5 | SAMPLE OPTIONS → Spectral Chop slices the selected pad at detected onsets | `SHIFT` + `DATA`, choose Spectral Chop, `DATA` | emulator-verified by `mod/tests/emulator_spectral.py`; see [Spectral Chop](../docs/FEATURES.md#spectral-chop) |
-| 6 | SAMPLE OPTIONS → Add Reverb creates a reverbed copy with a tail on a free pad | `SHIFT` + `DATA`, choose Add Reverb, `DATA` | longer WAV and non-silent tail checked in emulator |
-| 7 | SAMPLE OPTIONS → Bass Synth auditions C2–D#3 on pads 1–16 and saves a plucked C2 sample to the next free pad; K1/K2/K3 shape brightness, excitation and filter live | `SHIFT` + `DATA`, choose Bass Synth, play pads or press `DATA` to save | live audio mix, output WAV, C2 pitch, source preservation and no restart checked in emulator |
-| 8 | external MIDI plays the selected pad chromatically over the whole keyboard (no wrapping, exact semitones) | MIDI keyboard, Pad MIDI In **On**, then 16 Levels | verified on device (emulator: 48→110.4, 60→220.7, 65→293.4 Hz on a 220 Hz sample) |
-| 9 | Moonshine Tiny English voice dictation inserts a name into the open Save Project field | On **Create name**, press `SAMPLE RECORD` to start and again to stop | verified on MPC hardware; runs on four A55 CPU cores |
+| 3 | SAMPLE OPTIONS → HPSS split onto two pads | `SHIFT` + `DATA`, then `DATA` | emulator-verified; see [HPSS](../docs/FEATURES.md#hpss) |
+| 4 | SAMPLE OPTIONS → Spectral Chop slices the selected pad at detected onsets | `SHIFT` + `DATA`, choose Spectral Chop, `DATA` | emulator-verified by `mod/tests/emulator_spectral.py`; see [Spectral Chop](../docs/FEATURES.md#spectral-chop) |
+| 5 | SAMPLE OPTIONS → Add Reverb creates a reverbed copy with a tail on a free pad | `SHIFT` + `DATA`, choose Add Reverb, `DATA` | longer WAV and non-silent tail checked in emulator |
+| 6 | SAMPLE OPTIONS → Bass Synth auditions C2–D#3 on pads 1–16 and saves a plucked C2 sample to the next free pad; K1/K2/K3 shape brightness, excitation and filter live | `SHIFT` + `DATA`, choose Bass Synth, play pads or press `DATA` to save | live audio mix, output WAV, C2 pitch, source preservation and no restart checked in emulator |
+| 7 | external MIDI plays the selected pad chromatically over the whole keyboard (no wrapping, exact semitones) | MIDI keyboard, Pad MIDI In **On**, then 16 Levels | verified on device (emulator: 48→110.4, 60→220.7, 65→293.4 Hz on a 220 Hz sample) |
+| 8 | Moonshine Tiny English voice dictation inserts a name into the open Save Project field | On **Create name**, press `SAMPLE RECORD` to start and again to stop | verified on MPC hardware; runs on four A55 CPU cores |
 
 Chromatic external MIDI playback is available while 16 Levels is active; see
 [`docs/FEATURES.md`](../docs/FEATURES.md#external-midi-chromatic-playback) for
@@ -39,7 +38,7 @@ shared installer rules: [`docs/ADDIN-ECOSYSTEM.md`](../docs/ADDIN-ECOSYSTEM.md).
 ## Controls
 
 ```
-SHIFT held : Loop Lock   Normalize   AutoTrim      <- AutoTrim is drawn by the mod
+SHIFT held : Loop Lock   Normalize   Flatten
 released   : Trim        Tune        Filter
 ```
 
@@ -56,8 +55,9 @@ released   : Trim        Tune        Filter
   use 3%, 6%, 9%, then clear trim; release SHIFT to reset the cycle. The default
   threshold is 3% of peak (about −30.46 dB), with a 90-count floor.
   `MINIMOD_TRIM_DB` overrides the relative threshold for the first step. PCM
-  16/24/32-bit and float32 WAV files are supported. AutoTrim is suppressed in
-  Chop mode, where the stock trim shortcut is not intercepted.
+  16/24/32-bit and float32 WAV files are supported. AutoTrim works on any
+  visible Sample sub-page and is suppressed in Chop mode. The mod no longer
+  draws a soft-key caption or relabels `Filter`.
 * **SAMPLE OPTIONS** — `SHIFT` + `DATA` opens the menu on the Sample
   page. Turn `DATA` to choose **HPSS**, **Spectral Chop**, **Add Reverb**, **Vinyl**, **Lo-Fi**, **Bass Synth** or **Close**, press
   `DATA` to confirm, or press `SHIFT` + `DATA` to close. The wheel uses the
@@ -158,8 +158,9 @@ and returns to the hook. Both pages are `mprotect`ed executable — a missing
 `mprotect` on the trampoline page makes every hook die with SIGSEGV at the
 trampoline address.
 
-The paint hook draws the temporary AutoTrim soft-key caption and confirmation
-toast. It no longer draws trim edges: those are updated by the native command.
+The paint hook draws the confirmation toast. It does not draw a soft-key
+caption or relabel the app's buttons. It no longer draws trim edges: those are
+updated by the native command.
 The overlay technique (paint-slot swap, graphics calls) is described in [`docs/MODDING.md`](../docs/MODDING.md#63-am-mod--the-overlay-technique).
 
 ## Anchors (mod offsets, 1.3.0.12)

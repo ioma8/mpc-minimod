@@ -1,8 +1,8 @@
 //! What the mod paints on top of the Sample page.
 //!
 //! The SDK lets the app draw first and then calls this; the overlay adds the
-//! toast, the trim marks, the looper view, the effects menu and the `AutoTrim`
-//! soft key.  The paint is also the safe point on the UI thread where a
+//! toast, the trim marks, the looper view and the effects menu.  The paint is
+//! also the safe point on the UI thread where a
 //! finished job and the spectral chop advance.
 
 use crate::paint;

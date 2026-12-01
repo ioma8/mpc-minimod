@@ -591,7 +591,7 @@ through this path.
 
 ## AutoTrim
 
-`autotrim` is the `SHIFT`+soft-key press: it walks the surface's pad tables to the
+`autotrim` is the `SHIFT`+`STOP` press on the Sample page: it walks the surface's pad tables to the
 sample, resolves the WAV, asks `trim` for the audible bounds and applies them
 through the app's own control surface, so the page redraws exactly as if the
 markers had been moved.  The fourth press clears the trim.

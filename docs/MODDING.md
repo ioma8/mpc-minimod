@@ -315,8 +315,7 @@ draw on top of the stock UI. Useful entry points (same offsets in 1.3.0.12):
 am-mod identifies screens by vtable comparison (`*(uintptr_t*)p == base +
 SCREEN_VT`), walks `Component+0x18` (parent) to find the owning screen, and keeps
 a "ticket" (epoch + shift bit) so a queued control movement cannot land after the
-screen changed. minimod uses the same paint-slot swap for the AutoTrim caption
-and the SAMPLE OPTIONS overlay.
+screen changed. minimod uses the same paint-slot swap for the SAMPLE OPTIONS overlay.
 
 ### 6.4 The rest
 

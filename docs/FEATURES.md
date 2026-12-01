@@ -127,15 +127,16 @@ recorded.
 
 ## AutoTrim
 
-**Behavior.** On the trim screen, `SHIFT`+`STOP` trims the selected pad's sample
-to its silent edges. The shortcut is not armed on the other Sample screens; there
-`B3` reaches the app unchanged.
+**Behavior.** On any visible Sample sub-page, `SHIFT`+`STOP` trims the selected
+pad's sample to its silent edges. The latched trim-tab flag was removed because
+it was unreliable; the action resolves the live selected sample. `B3` still
+reaches the app.
 While `SHIFT` stays held the presses cycle **3 % → 6 % → 9 % of the file peak →
 clear**; releasing `SHIFT` resets the cycle. The threshold has a 90-count
 absolute floor; `MINIMOD_TRIM_DB` overrides the relative part for the first
 step (default 3 % ≈ −30.46 dB). Each step shows a one-second toast
-(`Trim 3% of peak`, …). AutoTrim is disabled in Chop mode and outside the trim
-screen, and the soft-key caption is hidden in Chop mode.
+(`Trim 3% of peak`, …). AutoTrim is disabled in Chop mode. The mod draws no
+soft-key caption and does not relabel the app's `Filter` button.
 
 **Implementation.** The trim target is the page's native selected instrument
 state, matched to the surface pad table; the last physical pad press is only a
