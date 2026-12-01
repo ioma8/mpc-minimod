@@ -19,9 +19,11 @@ const FALLBACK_PAD: i32 = 0;
 /// Everything the trim reads from the caller.
 #[derive(Clone, Copy)]
 pub struct Context {
-    /// The page's surface.
+    /// The page's surface (1.3 only; 1.4 resolves it from the selection).
+    #[cfg(feature = "fw-1-3")]
     pub surface: usize,
-    /// The app's control context.
+    /// The app's control context (1.3 only).
+    #[cfg(feature = "fw-1-3")]
     pub control: usize,
     /// Which press of the cycle this is, 0..=3.
     pub step: i32,

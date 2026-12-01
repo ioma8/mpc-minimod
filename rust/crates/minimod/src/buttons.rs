@@ -156,8 +156,8 @@ pub(crate) fn dispatch(context: Context) -> Action {
         return Action::Consume;
     }
     // The release matters too: it is what lets the next press count again.
-    // AutoTrim edits the pad the user pressed last, so it is only armed on the
-    // Sample page where that pad is the one being looked at.
+    // AutoTrim edits the Sample page's selected sample, so it is armed on any
+    // visible Sample page (the action resolves the pad itself).
     if context.code == KEY_STOP && context.held.shift && context.page_visible && !context.chop_mode
     {
         return Action::Autotrim;
@@ -221,9 +221,6 @@ mod tests {
         Action, Context, Held, KEY_B3, KEY_DATA, KEY_LEVELS, KEY_MINUS, KEY_PLUS, KEY_SHIFT,
         KEY_STOP, Modals, OctaveKeys, PRESSED, Screens, dispatch,
     };
-
-    /// The app's SAMPLE button; the mod no longer branches on it.
-    const KEY_SAMPLE: u32 = 0x06;
 
     fn base() -> Context {
         Context {

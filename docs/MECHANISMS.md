@@ -133,7 +133,8 @@ layer    + 0x868           trim start mirror  (u32)   <- native command
   `FUN_02918be0` applies one block; `FUN_0290dca0` is the per-pad dispatch
   (decompiled copies in [`re/`](re/README.md)). [static]
 * The **native trim command writes frames** at `+0x7b8/+0x810` and the mirror at
-  `+0x868`. Verified by diffing the layer around a SHIFT+B3 cycle, and asserted
+  `+0x868`. Verified by diffing the layer around a trim cycle (the binding was
+  SHIFT+B3 then; it is SHIFT+STOP now), and asserted
   by `mod/tests/emulator_autotrim.py`: on a 10,501-frame sample the three steps
   produce `14..8159`, `23..7503`, `24..7453`, and the fourth press restores
   `0..10500`. [rt]

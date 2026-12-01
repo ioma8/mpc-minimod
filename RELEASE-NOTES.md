@@ -28,9 +28,9 @@ only the latest changes.
   MIDI plays the selected sample chromatically over the whole keyboard from the
   sample's own root note (C3 when it has none), with exact semitones and no
   wrapping (enable Pad MIDI In in MIDI Config).
-- **AutoTrim:** on the trim screen, SHIFT+B3 trims the page-selected sample's
-  silent edges (3 %, 6 %, 9 %, then clear); the shifted Sample page shows the
-  AutoTrim caption. Off the trim screen B3 reaches the app.
+- **AutoTrim:** SHIFT+STOP trims the page-selected sample's silent edges
+  (3 %, 6 %, 9 %, then clear) anywhere on the Sample page; repeated presses
+  cycle the amounts. B3 remains the Filter tab.
 - **SAMPLE OPTIONS:** open with SHIFT+DATA, select with DATA, then press DATA
   to confirm.
   - **HPSS** splits a sample into harmonic and percussive layers on two free

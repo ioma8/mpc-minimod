@@ -90,7 +90,9 @@ pub(crate) fn apply_action(action: Action, event: ButtonEvent, last_pad: i32) ->
             }
             Action::Autotrim => {
                 if crate::autotrim::run(crate::autotrim::Context {
+                    #[cfg(feature = "fw-1-3")]
                     surface: crate::control::surface(),
+                    #[cfg(feature = "fw-1-3")]
                     control: crate::control::control(),
                     step: state.trim_step,
                     last_pad,

@@ -2,9 +2,7 @@
 
 use std::ffi::{CStr, CString, c_char};
 #[cfg(any(feature = "dictation", feature = "dictation-rknn"))]
-use std::mem::size_of;
-#[cfg(any(feature = "dictation", feature = "dictation-rknn"))]
-use std::os::fd::AsRawFd;
+use std::mem::size_of_val;
 use std::sync::atomic::{AtomicBool, AtomicI16, AtomicPtr, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -31,6 +29,8 @@ const SAVE_DO_IT: u32 = 0x0e;
 static PCM_FRAMES: AtomicUsize = AtomicUsize::new(0);
 static PCM_RATE: AtomicUsize = AtomicUsize::new(DEFAULT_SOURCE_RATE);
 static PCM_WRITERS: AtomicUsize = AtomicUsize::new(0);
+/// Even while the capture is stable, odd while a writer is filling a block.
+static PCM_SEQ: AtomicUsize = AtomicUsize::new(0);
 static PCM_AUDIO: [AtomicI16; MAX_SOURCE_FRAMES] = [const { AtomicI16::new(0) }; MAX_SOURCE_FRAMES];
 static CAPTURE_ENABLED: AtomicBool = AtomicBool::new(false);
 #[cfg(feature = "dictation")]
@@ -56,7 +56,7 @@ const PROJECT_SAVE_EDITOR_STEP: usize = 0x8;
 struct MoonshineWorker {
     child: std::process::Child,
     input: std::process::ChildStdin,
-    output: std::io::BufReader<std::process::ChildStdout>,
+    output: std::process::ChildStdout,
 }
 
 #[cfg(feature = "dictation")]
@@ -69,15 +69,12 @@ impl Drop for MoonshineWorker {
 
 /// Observe the text and destination pointers exposed by the SDK's native string hook.
 pub(crate) fn observe_assignment(_dest: usize, text: &CStr) {
-    match text.to_bytes() {
-        b"Create name" => {
-            // Only forget the editor. `SAVE_SCREEN` is armed by the screen's own
-            // paint: this label is also assigned while the dialog is merely being
-            // built at startup, and arming there swallowed SAMPLE RECORD for the
-            // whole session.
-            EDITOR.store(0, Ordering::Release);
-        }
-        _ => {}
+    if text.to_bytes() == b"Create name" {
+        // Only forget the editor. `SAVE_SCREEN` is armed by the screen's own
+        // paint: this label is also assigned while the dialog is merely being
+        // built at startup, and arming there swallowed SAMPLE RECORD for the
+        // whole session.
+        EDITOR.store(0, Ordering::Release);
     }
 }
 
@@ -200,14 +197,14 @@ pub(crate) fn observe_repaint(component: usize) {
     }
     let mut offset = PROJECT_SAVE_EDITOR_SCAN.start;
     while offset < PROJECT_SAVE_EDITOR_SCAN.end {
-        if let Some(editor) = component
+        let editor = component
             .checked_add(offset)
-            .and_then(mpc_sample_sdk::image::read_pointer)
+            .and_then(mpc_sample_sdk::image::read_pointer);
+        if let Some(editor) = editor
+            && mpc_sample_sdk::image::read_pointer(editor) == Some(vtable)
         {
-            if mpc_sample_sdk::image::read_pointer(editor) == Some(vtable) {
-                EDITOR.store(editor, Ordering::Release);
-                return;
-            }
+            EDITOR.store(editor, Ordering::Release);
+            return;
         }
         offset += PROJECT_SAVE_EDITOR_STEP;
     }
@@ -237,7 +234,7 @@ pub(crate) fn overlay_state() -> Option<(String, bool)> {
 fn start() {
     let _session = SESSION_LOCK
         .lock()
-        .unwrap_or_else(|error| error.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if SESSION
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .is_err()
@@ -277,7 +274,7 @@ fn run(generation: usize) {
         if result != 0 {
             let _session = SESSION_LOCK
                 .lock()
-                .unwrap_or_else(|error| error.into_inner());
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if GENERATION.load(Ordering::Acquire) == generation {
                 crate::status::set_status("Voice: worker scheduling failed");
                 ERROR.store(true, Ordering::Release);
@@ -296,10 +293,10 @@ fn run(generation: usize) {
     if let Err(error) = moonshine_worker() {
         crate::status::set_status(&format!("Voice: {error}"));
     }
-    let result = capture(generation).and_then(|audio| transcribe(audio, generation));
+    let result = capture(generation).and_then(|audio| transcribe(&audio, generation));
     let _session = SESSION_LOCK
         .lock()
-        .unwrap_or_else(|error| error.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if GENERATION.load(Ordering::Acquire) != generation || !SAVE_SCREEN.load(Ordering::Acquire) {
         // The dialog went away mid-session. Drop this session instead of returning
         // with `SESSION` still set, which would keep the dictation gesture armed
@@ -325,7 +322,14 @@ fn run(generation: usize) {
             Err(_) => crate::status::set_status("Voice: invalid name"),
         },
         Err(error) => {
-            crate::status::set_status(&format!("Voice: {error}"));
+            let mut message = format!("Voice: {error}");
+            if let Some(tail) = worker_error_tail() {
+                message.push(' ');
+                message.push('(');
+                message.push_str(&tail);
+                message.push(')');
+            }
+            crate::status::set_status(&message);
             ERROR.store(true, Ordering::Release);
         }
     }
@@ -342,7 +346,7 @@ fn capture(generation: usize) -> Result<Vec<f32>, String> {
     }
     let session = SESSION_LOCK
         .lock()
-        .unwrap_or_else(|error| error.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if GENERATION.load(Ordering::Acquire) != generation {
         return Err("cancelled".to_owned());
     }
@@ -351,23 +355,44 @@ fn capture(generation: usize) -> Result<Vec<f32>, String> {
         std::thread::yield_now();
     }
     crate::ui::request_repaint();
-    let count = PCM_FRAMES.load(Ordering::Acquire).min(MAX_SOURCE_FRAMES);
     STOP_REQUESTED.store(false, Ordering::Release);
     let source_rate = PCM_RATE.load(Ordering::Acquire).max(1);
     // The capture is frozen (no writer, session still active); the copy does
     // not need the session lock and must not block the UI thread's next start.
     drop(session);
-    if count < source_rate / 2 {
-        return Err("recording was too short".to_owned());
+    // A writer that passed its enable check before the flag dropped can still
+    // be in flight. The sequence is odd while it writes; copy and re-read it,
+    // retrying until the copy did not overlap a write.
+    let mut snapshot = None;
+    for _ in 0..8 {
+        let before = PCM_SEQ.load(Ordering::Acquire);
+        if before & 1 != 0 {
+            std::thread::yield_now();
+            continue;
+        }
+        let count = PCM_FRAMES.load(Ordering::Acquire).min(MAX_SOURCE_FRAMES);
+        if count < source_rate / 2 {
+            return Err("recording was too short".to_owned());
+        }
+        let source: Vec<f32> = PCM_AUDIO[..count]
+            .iter()
+            .map(|sample| f32::from(sample.load(Ordering::Acquire)) / 32768.0)
+            .collect();
+        let stable = PCM_SEQ.load(Ordering::Acquire) == before;
+        snapshot = Some((count, source));
+        if stable {
+            break;
+        }
     }
-    let source: Vec<f32> = PCM_AUDIO[..count]
-        .iter()
-        .map(|sample| f32::from(sample.load(Ordering::Acquire)) / 32768.0)
-        .collect();
+    let Some((count, source)) = snapshot else {
+        return Err("recording was busy".to_owned());
+    };
     let output_len = count * RATE as usize / source_rate;
     let audio: Vec<f32> = (0..output_len)
         .map(|index| {
             let position = index as f32 * source_rate as f32 / RATE as f32;
+            // `position` is a non-negative frame index into `source`.
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let left = position as usize;
             let fraction = position - left as f32;
             let a = source[left.min(count - 1)];
@@ -375,10 +400,10 @@ fn capture(generation: usize) -> Result<Vec<f32>, String> {
             a + (b - a) * fraction
         })
         .collect();
-    trim_silence(audio).ok_or_else(|| "no speech detected".to_owned())
+    trim_silence(&audio).ok_or_else(|| "no speech detected".to_owned())
 }
 
-fn trim_silence(audio: Vec<f32>) -> Option<Vec<f32>> {
+fn trim_silence(audio: &[f32]) -> Option<Vec<f32>> {
     const WINDOW: usize = 320; // 20 ms at Speech models 16 kHz input rate
     const RMS_FLOOR: f32 = 0.008;
     const PADDING: usize = RATE as usize / 5; // Keep 200 ms around the speech.
@@ -411,6 +436,8 @@ pub(crate) fn input_interleaved(samples: &[i32], channels: usize, rate: u32) {
         PCM_WRITERS.fetch_sub(1, Ordering::Release);
         return;
     }
+    // Odd while this block is written; the capture retries a copy that overlaps.
+    PCM_SEQ.fetch_add(1, Ordering::AcqRel);
     PCM_RATE.store(rate as usize, Ordering::Release);
     let count = samples.len() / channels;
     let start = PCM_FRAMES.fetch_add(count, Ordering::AcqRel);
@@ -418,8 +445,9 @@ pub(crate) fn input_interleaved(samples: &[i32], channels: usize, rate: u32) {
     for frame in 0..writable {
         let l = samples[frame * channels] >> 16;
         let r = samples[frame * channels + usize::from(channels > 1)] >> 16;
-        PCM_AUDIO[start + frame].store(((l + r) / 2) as i16, Ordering::Release);
+        PCM_AUDIO[start + frame].store(i32::midpoint(l, r) as i16, Ordering::Release);
     }
+    PCM_SEQ.fetch_add(1, Ordering::Release);
     PCM_WRITERS.fetch_sub(1, Ordering::Release);
 }
 
@@ -427,7 +455,7 @@ pub(crate) fn input_interleaved(samples: &[i32], channels: usize, rate: u32) {
 struct RknnWorker {
     child: std::process::Child,
     input: std::process::ChildStdin,
-    output: std::io::BufReader<std::process::ChildStdout>,
+    output: std::process::ChildStdout,
 }
 
 #[cfg(feature = "dictation")]
@@ -438,17 +466,18 @@ fn moonshine_worker() -> Result<std::sync::MutexGuard<'static, Option<MoonshineW
         let model_directory = std::env::var_os(MOONSHINE_DIR_ENV)
             .map(std::path::PathBuf::from)
             .ok_or_else(|| format!("missing {MOONSHINE_DIR_ENV}"))?;
-        let executable = std::env::var_os(MOONSHINE_WORKER_ENV)
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| {
-                std::path::PathBuf::from("/run/minimod-moonshine/minimod-moonshine")
-            });
-        let library_directory = std::env::var_os(MOONSHINE_LIB_DIR_ENV)
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| std::path::PathBuf::from("/run/minimod-moonshine/lib"));
-        let library_path = std::env::var_os("LD_LIBRARY_PATH")
-            .map(|path| format!("{}:{}", library_directory.display(), path.to_string_lossy()))
-            .unwrap_or_else(|| library_directory.display().to_string());
+        let executable = std::env::var_os(MOONSHINE_WORKER_ENV).map_or_else(
+            || std::path::PathBuf::from("/run/minimod-moonshine/minimod-moonshine"),
+            std::path::PathBuf::from,
+        );
+        let library_directory = std::env::var_os(MOONSHINE_LIB_DIR_ENV).map_or_else(
+            || std::path::PathBuf::from("/run/minimod-moonshine/lib"),
+            std::path::PathBuf::from,
+        );
+        let library_path = std::env::var_os("LD_LIBRARY_PATH").map_or_else(
+            || library_directory.display().to_string(),
+            |path| format!("{}:{}", library_directory.display(), path.to_string_lossy()),
+        );
         let mut child = std::process::Command::new(executable)
             .current_dir(&model_directory)
             .arg(&model_directory)
@@ -456,7 +485,7 @@ fn moonshine_worker() -> Result<std::sync::MutexGuard<'static, Option<MoonshineW
             .env_remove("LD_PRELOAD")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
+            .stderr(worker_error_log())
             .spawn()
             .map_err(|error| format!("could not start Moonshine worker: {error}"))?;
         let input = child
@@ -467,7 +496,7 @@ fn moonshine_worker() -> Result<std::sync::MutexGuard<'static, Option<MoonshineW
             .stdout
             .take()
             .ok_or("Moonshine worker output unavailable")?;
-        let mut output = std::io::BufReader::new(output);
+        let mut output = output;
         let ready = match worker_read_line(&mut output, 30_000) {
             Ok(line) => line,
             Err(error) => {
@@ -500,7 +529,7 @@ fn send_moonshine_audio(worker: &mut MoonshineWorker, audio: &[f32]) -> Result<S
 
     writeln!(worker.input, "{}", audio.len()).map_err(|_| "Moonshine worker stopped")?;
     for block in audio.chunks(4096) {
-        let mut bytes = Vec::with_capacity(block.len() * size_of::<f32>());
+        let mut bytes = Vec::with_capacity(size_of_val(block));
         for sample in block {
             bytes.extend_from_slice(&sample.to_le_bytes());
         }
@@ -553,7 +582,7 @@ fn rknn_worker() -> Result<std::sync::MutexGuard<'static, Option<RknnWorker>>, S
             .env_remove("LD_PRELOAD")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
+            .stderr(worker_error_log())
             .spawn()
             .map_err(|error| format!("could not start RKNN worker: {error}"))?;
         let input = child.stdin.take().ok_or("RKNN worker input unavailable")?;
@@ -561,7 +590,7 @@ fn rknn_worker() -> Result<std::sync::MutexGuard<'static, Option<RknnWorker>>, S
             .stdout
             .take()
             .ok_or("RKNN worker output unavailable")?;
-        let mut output = std::io::BufReader::new(output);
+        let mut output = output;
         let ready = match worker_read_line(&mut output, 30_000) {
             Ok(line) => line,
             Err(error) => {
@@ -589,9 +618,9 @@ fn rknn_worker() -> Result<std::sync::MutexGuard<'static, Option<RknnWorker>>, S
 }
 
 #[cfg(feature = "dictation-rknn")]
-fn transcribe(audio: Vec<f32>, _generation: usize) -> Result<String, String> {
+fn transcribe(audio: &[f32], _generation: usize) -> Result<String, String> {
     let mut worker = rknn_worker()?;
-    let result = send_rknn_audio(worker.as_mut().ok_or("RKNN worker unavailable")?, &audio);
+    let result = send_rknn_audio(worker.as_mut().ok_or("RKNN worker unavailable")?, audio);
     if result.is_err() {
         worker.take();
     }
@@ -617,7 +646,7 @@ fn send_rknn_audio(worker: &mut RknnWorker, audio: &[f32]) -> Result<String, Str
 
     writeln!(worker.input, "{}", audio.len()).map_err(|_| "RKNN worker stopped")?;
     for block in audio.chunks(4096) {
-        let mut bytes = Vec::with_capacity(block.len() * size_of::<f32>());
+        let mut bytes = Vec::with_capacity(block.len() * std::mem::size_of::<f32>());
         for sample in block {
             bytes.extend_from_slice(&sample.to_le_bytes());
         }
@@ -632,45 +661,94 @@ fn send_rknn_audio(worker: &mut RknnWorker, audio: &[f32]) -> Result<String, Str
 }
 
 #[cfg(any(feature = "dictation", feature = "dictation-rknn"))]
-fn worker_read_line(
-    output: &mut std::io::BufReader<std::process::ChildStdout>,
-    timeout_ms: i32,
-) -> Result<String, String> {
-    use std::io::BufRead;
+/// Where the worker's stderr goes; a crash leaves its reason here.
+const WORKER_ERROR_LOG: &str = "/run/minimod-worker.stderr";
+/// A worker response is a short line; anything longer is a broken stream.
+const MAX_WORKER_LINE: usize = 1 << 20;
 
-    let mut descriptors = [libc::pollfd {
-        fd: output.get_ref().as_raw_fd(),
-        events: libc::POLLIN | libc::POLLHUP,
-        revents: 0,
-    }];
-    // SAFETY: `descriptors` points to one initialized pollfd for the duration of the call.
-    let ready = unsafe { libc::poll(descriptors.as_mut_ptr(), 1, timeout_ms) };
-    if ready == 0 {
-        return Err("speech worker response timed out".to_owned());
-    }
-    if ready < 0 {
-        return Err("speech worker poll failed".to_owned());
-    }
-    let mut line = String::new();
-    if output
-        .read_line(&mut line)
-        .map_err(|_| "speech worker stopped")?
-        == 0
-    {
-        return Err("speech worker stopped".to_owned());
-    }
-    Ok(line)
+/// The last non-empty stderr line, short enough for the status overlay.
+fn worker_error_tail() -> Option<String> {
+    let text = std::fs::read_to_string(WORKER_ERROR_LOG).ok()?;
+    let line = text.lines().rev().find(|line| !line.trim().is_empty())?;
+    Some(line.trim().chars().take(48).collect())
 }
 
+fn worker_error_log() -> std::process::Stdio {
+    std::fs::File::create(WORKER_ERROR_LOG)
+        .map_or_else(|_| std::process::Stdio::null(), std::process::Stdio::from)
+}
+
+/// Read one response line with a deadline.
+///
+/// `poll` only proves that *some* byte is available, so a worker that writes a
+/// partial line and stalls must not be followed by a blocking `read_line`: the
+/// raw read advances one chunk at a time and the deadline ends the wait.
+fn worker_read_line(
+    output: &mut std::process::ChildStdout,
+    timeout_ms: i32,
+) -> Result<String, String> {
+    use std::os::fd::AsRawFd;
+
+    read_line_fd(output.as_raw_fd(), timeout_ms)
+}
+
+fn read_line_fd(fd: std::os::fd::RawFd, timeout_ms: i32) -> Result<String, String> {
+    let deadline = std::time::Instant::now()
+        + std::time::Duration::from_millis(u64::try_from(timeout_ms.max(1)).unwrap_or(30_000));
+    let mut line = Vec::new();
+    loop {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            return Err("speech worker response timed out".to_owned());
+        }
+        let mut descriptors = [libc::pollfd {
+            fd,
+            events: libc::POLLIN | libc::POLLHUP | libc::POLLERR,
+            revents: 0,
+        }];
+        let wait = i32::try_from(remaining.as_millis()).unwrap_or(i32::MAX);
+        // SAFETY: `descriptors` points to one initialized pollfd for the call.
+        let ready = unsafe { libc::poll(descriptors.as_mut_ptr(), 1, wait) };
+        if ready == 0 {
+            return Err("speech worker response timed out".to_owned());
+        }
+        if ready < 0 {
+            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err("speech worker poll failed".to_owned());
+        }
+        let mut chunk = [0_u8; 2048];
+        // SAFETY: `chunk` is a valid writable buffer of that length.
+        let got = unsafe { libc::read(fd, chunk.as_mut_ptr().cast(), chunk.len()) };
+        if got < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err("speech worker stopped".to_owned());
+        }
+        if got == 0 {
+            return Err("speech worker stopped".to_owned());
+        }
+        line.extend_from_slice(&chunk[..usize::try_from(got).unwrap_or(0)]);
+        if line.len() > MAX_WORKER_LINE {
+            return Err("speech worker response too long".to_owned());
+        }
+        if let Some(end) = line.iter().position(|byte| *byte == b'\n') {
+            return Ok(String::from_utf8_lossy(&line[..end]).into_owned());
+        }
+    }
+}
 #[cfg(feature = "dictation")]
-fn transcribe(audio: Vec<f32>, generation: usize) -> Result<String, String> {
+fn transcribe(audio: &[f32], generation: usize) -> Result<String, String> {
     if GENERATION.load(Ordering::Acquire) != generation {
         return Err("cancelled".to_owned());
     }
     let mut worker = moonshine_worker()?;
     let result = send_moonshine_audio(
         worker.as_mut().ok_or("Moonshine worker unavailable")?,
-        &audio,
+        audio,
     );
     if result.is_err() {
         worker.take();
@@ -706,7 +784,7 @@ fn clean_name(text: &str) -> String {
 fn close_screen() {
     let _session = SESSION_LOCK
         .lock()
-        .unwrap_or_else(|error| error.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     GENERATION.fetch_add(1, Ordering::AcqRel);
     SAVE_SCREEN.store(false, Ordering::Release);
     ERROR.store(false, Ordering::Release);
@@ -759,5 +837,50 @@ mod tests {
     #[test]
     fn releases_are_never_intercepted_here() {
         assert!(!intercepts(&sample_record(false), true, true));
+    }
+}
+
+#[cfg(test)]
+mod worker_read_tests {
+    use super::read_line_fd;
+
+    /// A worker that writes a partial line and stalls must not block past the
+    /// deadline (poll alone only proves that some byte is available).
+    #[test]
+    fn a_partial_line_times_out() {
+        use std::io::Write;
+        use std::os::fd::{AsRawFd, FromRawFd};
+
+        let mut fds = [0; 2];
+        // SAFETY: `fds` is a valid two-element array.
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        // SAFETY: the descriptors come from the pipe above and are owned here.
+        let read = unsafe { std::fs::File::from_raw_fd(fds[0]) };
+        // SAFETY: as above; keeping `write` open prevents an early EOF.
+        let mut write = unsafe { std::fs::File::from_raw_fd(fds[1]) };
+        write.write_all(b"hel").expect("write");
+        let started = std::time::Instant::now();
+        let error = read_line_fd(read.as_raw_fd(), 150).expect_err("must time out");
+        assert!(error.contains("timed out"), "{error}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_complete_line_is_returned() {
+        use std::io::Write;
+        use std::os::fd::{AsRawFd, FromRawFd};
+
+        let mut fds = [0; 2];
+        // SAFETY: `fds` is a valid two-element array.
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        // SAFETY: the descriptors come from the pipe above and are owned here.
+        let read = unsafe { std::fs::File::from_raw_fd(fds[0]) };
+        // SAFETY: as above.
+        let mut write = unsafe { std::fs::File::from_raw_fd(fds[1]) };
+        write.write_all(b"OK|Hello\n").expect("write");
+        assert_eq!(
+            read_line_fd(read.as_raw_fd(), 1000).expect("line"),
+            "OK|Hello"
+        );
     }
 }

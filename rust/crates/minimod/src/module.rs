@@ -139,12 +139,14 @@ impl Mod for Minimod {
         None
     }
 
-    fn on_repaint(&mut self, _component: usize) {
+    fn on_repaint(&mut self, component: usize) {
         #[cfg(any(feature = "dictation", feature = "dictation-rknn"))]
         {
-            crate::speech::observe_repaint(_component);
+            crate::speech::observe_repaint(component);
             crate::speech::on_repaint();
         }
+        #[cfg(not(any(feature = "dictation", feature = "dictation-rknn")))]
+        let _ = component;
     }
 
     fn on_paint(&mut self, graphics: &mut mpc_sample_sdk::draw::Graphics, event: PaintEvent) {
