@@ -14,9 +14,14 @@ jobs:
           targets: aarch64-unknown-linux-gnu
       - run: cargo fmt --all -- --check
       - run: cargo test --all-targets
-      - run: cargo test --all-targets --no-default-features --features fw-1-4
+      - run: cargo test --all-targets --no-default-features --features fw-1-3
       - run: cargo test --all-targets --no-default-features --features fw-1-4,dictation
       - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo clippy --all-targets --no-default-features --features fw-1-4 -- -D warnings
+      - run: cargo clippy --all-targets --no-default-features --features fw-1-3 -- -D warnings
       - run: cargo clippy --all-targets --no-default-features --features fw-1-4,dictation -- -D warnings
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
       - run: cargo build --target aarch64-unknown-linux-gnu --no-default-features --features fw-1-4
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc

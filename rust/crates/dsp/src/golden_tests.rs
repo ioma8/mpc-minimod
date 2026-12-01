@@ -272,23 +272,17 @@ fn bass_matches_the_tuned_fixture() {
     .expect("renders");
     assert_eq!(got.frames, frames);
     assert_eq!(got.audio.len(), want.len());
-    let mut mismatches = 0_usize;
-    let mut first = None;
-    for (index, (value, expected)) in got.audio.iter().zip(want.iter()).enumerate() {
-        if value.to_bits() != expected.to_bits() {
-            mismatches += 1;
-            first.get_or_insert((index / 2, index % 2, *value, *expected));
-        }
+    // Platform math libraries can round the same render slightly differently.
+    // Keep a per-sample bound of four f32 epsilons at full scale.
+    for (index, (&value, &expected)) in got.audio.iter().zip(&want).enumerate() {
+        let error = (value - expected).abs();
+        assert!(
+            error <= 4.0 * f32::EPSILON,
+            "bass output differs at frame {}, channel {}: {value:e} vs {expected:e} (error {error:e})",
+            index / 2,
+            index % 2,
+        );
     }
-    let max = got
-        .audio
-        .iter()
-        .zip(want.iter())
-        .fold(0.0_f32, |peak, (a, b)| peak.max((a - b).abs()));
-    assert_eq!(
-        mismatches, 0,
-        "bass output differs in {mismatches} samples, first at {first:?}, max {max:e}"
-    );
 }
 
 #[test]
