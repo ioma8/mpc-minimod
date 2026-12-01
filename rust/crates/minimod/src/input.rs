@@ -593,6 +593,34 @@ mod tests {
     }
 
     #[test]
+    fn repeated_taps_with_a_changed_release_input_do_not_fill_the_ledger() {
+        let ledger = super::PadLedger::new();
+        let last = super::AtomicI32::new(-1);
+        for _ in 0..crate::pad_ledger::PAD_LEDGER_CAPACITY {
+            let mut press = pad(PadAction::Press, 5);
+            press.input = 10;
+            let decision = route_pad(&ledger, &last, press, modes());
+            assert_eq!(decision.flow, Flow::Forward);
+            assert!(!ledger.finish_press(0, decision.token, true));
+
+            let mut release = pad(PadAction::Release, 5);
+            release.input = 11;
+            assert_eq!(
+                route_pad(&ledger, &last, release, modes()).flow,
+                Flow::Forward,
+                "a release whose input id changed must still free its press"
+            );
+        }
+        let mut press = pad(PadAction::Press, 5);
+        press.input = 10;
+        assert_eq!(
+            route_pad(&ledger, &last, press, modes()).flow,
+            Flow::Forward,
+            "the pad must still accept the ninth tap"
+        );
+    }
+
+    #[test]
     fn chop_releases_match_the_physical_pad_across_repeated_hits() {
         let ledger = super::PadLedger::new();
         let last = super::AtomicI32::new(-1);

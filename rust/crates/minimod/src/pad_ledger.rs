@@ -10,6 +10,8 @@ use mpc_sample_sdk::Flow;
 
 const PADS: usize = crate::pad_layout::PADS;
 const PER_PAD: usize = 8;
+#[cfg(test)]
+pub(crate) const PAD_LEDGER_CAPACITY: usize = PER_PAD;
 const FREE: u64 = 0;
 const WRITING: u64 = 1;
 const EARLY_RELEASE: u64 = 2;
@@ -239,15 +241,15 @@ impl PadLedger {
         // the same source and then, when none exists, with the same input on
         // this pad. Pairing by source alone left the app's note on forever,
         // which silences the pad after the stale voice is reused.
-        for fallback in [false, true] {
+        for (match_input, match_source) in [(true, true), (true, false), (false, false)] {
             for _ in 0..(PER_PAD * 4) {
                 let mut oldest: Option<(usize, u64, u64)> = None;
                 for (index, slot) in slots.iter().enumerate() {
                     let state = slot.state.load(Ordering::Acquire);
                     let phase = state & STAGE_MASK;
                     if !matches!(phase, ARMING | FORWARDED | CONSUMED | FORCING)
-                        || slot.input.load(Ordering::Relaxed) != input
-                        || (!fallback && slot.source.load(Ordering::Relaxed) != source)
+                        || (match_input && slot.input.load(Ordering::Relaxed) != input)
+                        || (match_source && slot.source.load(Ordering::Relaxed) != source)
                     {
                         continue;
                     }
@@ -377,6 +379,23 @@ mod tests {
         assert_eq!(ledger.release(3, 20, 1), Flow::Consume);
         assert_eq!(ledger.release(3, 10, 1), Flow::Forward);
         assert_eq!(ledger.release(3, 10, 1), Flow::Consume);
+    }
+
+    #[test]
+    fn a_release_with_a_changed_input_still_frees_the_pad_slot() {
+        let ledger = PadLedger::new();
+        for _ in 0..PER_PAD {
+            assert!(press(&ledger, 2, 10, 5, true), "press slot available");
+            assert_eq!(
+                ledger.release(2, 11, 5),
+                Flow::Forward,
+                "the release must pair even when its input id changed"
+            );
+        }
+        assert!(
+            press(&ledger, 2, 10, 5, true),
+            "the ninth press must still fit into the freed slot"
+        );
     }
 
     #[test]
