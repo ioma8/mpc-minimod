@@ -474,9 +474,9 @@ fn free_destination(surface: usize, program: usize, last: i32) -> Option<usize> 
         let empty = |pad: usize| {
             i32::try_from(pad).is_ok_and(|pad| pads::pad_is_empty(surface, pad) == Some(true))
         };
-        if let Some(pad) = (0..128)
+        if let Some(pad) = (0..crate::pad_layout::PADS)
             .find(|pad| i32::try_from(*pad).is_ok_and(|pad| pad == last) && empty(*pad))
-            .or_else(|| (0..128).find(|pad| empty(*pad)))
+            .or_else(|| (0..crate::pad_layout::PADS).find(|pad| empty(*pad)))
         {
             return Some(pad);
         }
@@ -571,7 +571,7 @@ pub fn start(
     };
     if action == Action::Bass {
         JOB_KIND.store(
-            i32::try_from(crate::menu::bass_kind().index()).unwrap_or(0),
+            i32::try_from(crate::bass_page::kind().index()).unwrap_or(0),
             Ordering::Release,
         );
         JOB_NOTE.store(synth_note, Ordering::Release);
@@ -580,8 +580,8 @@ pub fn start(
     // never be taken while the menu still looks idle.
     menu.busy = 1;
     RUNNING.store(true, Ordering::Release);
-    let knobs = crate::menu::bass_knobs();
-    let kind = crate::menu::bass_kind();
+    let knobs = crate::bass_page::knobs();
+    let kind = crate::bass_page::kind();
     let task = Task::spawn(screen, job, move |job| {
         let outcome = crate::actions::render(job, &knobs, kind, synth_note);
         // The worker's completion is the only event that will reach the UI when

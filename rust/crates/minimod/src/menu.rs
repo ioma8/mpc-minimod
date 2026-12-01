@@ -5,9 +5,7 @@
 //! open flag, the selected row and whether the bass control page is showing.
 
 use crate::actions::Action;
-use crate::backend::bass::Kind;
 use crate::paint;
-use core::sync::atomic::{AtomicBool, Ordering};
 use mpc_sample_sdk::export_static;
 use mpc_sample_sdk::state::Global;
 
@@ -245,7 +243,7 @@ pub fn draw(graphics: usize, state: &State, busy: bool, status: &str, knobs: [f3
 /// The bass control page.
 fn draw_knobs(graphics: usize, area: (i32, i32, i32), status: &str, knobs: [f32; 3]) {
     let (x, y, w) = area;
-    let kind = bass_kind();
+    let kind = crate::bass_page::kind();
     let labels = kind.knobs();
     paint::colour(graphics, WHITE);
     paint::text_fmt(
@@ -357,15 +355,6 @@ pub fn state() -> State {
     unsafe { g_menu.with(|menu| *menu) }
 }
 
-/// Published synth page ownership for the live surface callback.
-static LIVE_BASS_PAGE: AtomicBool = AtomicBool::new(false);
-
-/// Whether the synth page owns surface pad events.
-#[must_use]
-pub(crate) fn live_bass_page() -> bool {
-    LIVE_BASS_PAGE.load(Ordering::Acquire)
-}
-
 /// Run `f` with the menu's state, to change it.
 pub fn with_state_mut<R>(f: impl FnOnce(&mut State) -> R) -> R {
     // SAFETY: `g_menu` is owned by the app's UI thread and the closure must not
@@ -373,42 +362,10 @@ pub fn with_state_mut<R>(f: impl FnOnce(&mut State) -> R) -> R {
     unsafe {
         g_menu.with_mut(|menu| {
             let result = f(menu);
-            LIVE_BASS_PAGE.store(menu.open != 0 && menu.bass_edit != 0, Ordering::Release);
+            crate::bass_page::set_live(menu.open != 0 && menu.bass_edit != 0);
             result
         })
     }
-}
-
-export_static!(#[doc = "The bass page's three knobs, read by the device tests."]
-g_bass_knob: Global<[f32; 3]> = Global::new(Kind::Bass.defaults()));
-
-export_static!(#[doc = "The selected synth character, read by the device tests."]
-g_bass_kind: Global<i32> = Global::new(0));
-
-/// The selected synth character.
-#[must_use]
-pub fn bass_kind() -> Kind {
-    // SAFETY: `g_bass_kind` is owned by the app's UI thread.
-    unsafe { g_bass_kind.with(|kind| Kind::from_index(*kind)) }
-}
-
-/// Select a synth character and reset its three knobs to that character's
-/// defaults.
-pub fn set_bass_kind(kind: Kind) {
-    // SAFETY: both values are owned by the app's UI thread; the borrows are
-    // sequential, not nested.
-    unsafe {
-        g_bass_kind.with_mut(|slot| *slot = i32::try_from(kind.index()).unwrap_or(0));
-        g_bass_knob.with_mut(|knobs| *knobs = kind.defaults());
-    }
-}
-
-/// Move the synth selection by `delta` encoder steps.
-#[must_use]
-pub fn step_bass_kind(delta: i32) -> Kind {
-    let kind = bass_kind().step(delta);
-    set_bass_kind(kind);
-    kind
 }
 
 /// Keep the bass preview on while its page is open.
@@ -424,26 +381,13 @@ pub fn follow_preview() {
     }
 }
 
-/// The bass control page's three knobs.
-#[must_use]
-pub fn bass_knobs() -> [f32; 3] {
-    // SAFETY: `g_bass_knob` is owned by the app's UI thread.
-    unsafe { g_bass_knob.with(|knobs| *knobs) }
-}
-
-/// Store the bass control page's three knobs.
-pub fn set_bass_knobs(knobs: [f32; 3]) {
-    // SAFETY: `g_bass_knob` is owned by the app's UI thread.
-    unsafe { g_bass_knob.with_mut(|slot| *slot = knobs) };
-}
-
 /// Show the bass control page and start its preview.
 pub fn bass_page(state: &mut State) {
-    let knobs = bass_knobs();
+    let knobs = crate::bass_page::knobs();
     crate::ui::reset_synth_octave();
     state.bass_edit = 1;
     crate::synth_lights::show();
-    crate::backend::bass::preview_set_kind(bass_kind());
+    crate::backend::bass::preview_set_kind(crate::bass_page::kind());
     crate::backend::bass::preview_set_params(knobs[0], knobs[1], knobs[2]);
     crate::backend::bass::preview_set_active(true);
     let available = crate::backend::bass::available();

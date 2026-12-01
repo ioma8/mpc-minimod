@@ -22,12 +22,8 @@ pub use mpc_sample_sdk::event::button::CHOP as CHOP_KEY;
 pub struct State {
     /// Which press of the trim cycle this is.
     pub trim_step: i32,
-    /// The 16 Levels octave shift.
-    pub octave: i32,
     /// The synth preview shift, in eight-semitone steps.
     pub synth_octave: i32,
-    /// Whether the 16 Levels grid is halved (microtonal).
-    pub microtonal: bool,
 }
 
 impl State {
@@ -36,9 +32,7 @@ impl State {
     pub const fn new() -> Self {
         Self {
             trim_step: 0,
-            octave: 0,
             synth_octave: 0,
-            microtonal: false,
         }
     }
 }
@@ -101,13 +95,13 @@ pub(crate) fn apply_action(action: Action, event: ButtonEvent, last_pad: i32) ->
                 }
             }
             Action::BumpOctave(steps) => {
-                if let Some((next, text)) = crate::levels::bump(state.octave, steps) {
-                    state.octave = next;
+                if let Some((next, text)) = crate::levels::bump(crate::levels::octave(), steps) {
+                    crate::levels::set_octave(next);
                     show_toast(&text);
                 }
             }
             Action::ResetPitch => {
-                state.octave = 0;
+                crate::levels::set_octave(0);
                 show_toast("Pitch reset");
             }
             Action::BumpSynthOctave(steps) => {
@@ -140,13 +134,13 @@ pub(crate) fn apply_action(action: Action, event: ButtonEvent, last_pad: i32) ->
 /// The 16 Levels octave shift.
 #[must_use]
 pub fn octave() -> i32 {
-    state().octave
+    crate::levels::octave()
 }
 
 /// Whether the 16 Levels grid plays half semitones.
 #[must_use]
 pub fn microtonal() -> bool {
-    state().microtonal
+    crate::levels::microtonal()
 }
 
 /// Turn the half-semitone grid on or off.
@@ -155,13 +149,7 @@ pub fn microtonal() -> bool {
 /// the current mode does not repeat the message.
 #[must_use]
 pub fn set_microtonal(on: bool) -> Option<&'static str> {
-    let mut changed = false;
-    with_state_mut(|state| {
-        if state.microtonal != on {
-            state.microtonal = on;
-            changed = true;
-        }
-    });
+    let changed = crate::levels::set_microtonal(on);
     changed.then_some(if on {
         "Microtonal: half steps"
     } else {
@@ -244,7 +232,7 @@ pub fn restore_pending_chop(event: &ButtonEvent) {
     // SAFETY: the current callback and page supply live native objects.
     if unsafe { page::visible(screen) && page::chop_mode(screen) != before } {
         // SAFETY: these bytes belong to the current button callback.
-        let _ = unsafe { mpc_sample_sdk::event::replay_button(&event.bytes, CHOP_KEY) };
+        let _ = unsafe { mpc_sample_sdk::replay_button(&event.bytes, CHOP_KEY) };
     }
 }
 
@@ -281,7 +269,7 @@ pub fn restore_chop_now() {
     debug_assert!(taken.is_some());
     // SAFETY: the bytes came from this page and the SDK proves the event's
     // context is still a live app object before calling the dispatcher.
-    let _ = unsafe { mpc_sample_sdk::event::replay_button_live(&bytes, CHOP_KEY) };
+    let _ = unsafe { mpc_sample_sdk::replay_button_live(&bytes, CHOP_KEY) };
 }
 
 fn may_restore_chop(shift: bool, code: u32, original_screen: usize, screen: usize) -> bool {
@@ -363,7 +351,6 @@ mod tests {
     fn a_fresh_state_holds_nothing() {
         let state = State::new();
         assert_eq!(state.trim_step, 0);
-        assert_eq!(state.octave, 0);
         assert_eq!(state.synth_octave, 0);
     }
 

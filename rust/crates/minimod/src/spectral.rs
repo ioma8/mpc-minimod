@@ -237,7 +237,7 @@ pub fn tick(state: &mut State, menu_state: &mut menu::State, hooks: Hooks) {
         // SAFETY: the saved event belongs to the active Sample page; the SDK
         // checks that its context is still a live native object.
         if !unsafe {
-            mpc_sample_sdk::event::replay_button_live(&state.pending_button, crate::ui::CHOP_KEY)
+            mpc_sample_sdk::replay_button_live(&state.pending_button, crate::ui::CHOP_KEY)
         } {
             finish(state, menu_state, hooks, Some("cannot open Chop"));
             return;
@@ -438,7 +438,7 @@ pub fn run_start(busy: bool, event: &[u8; 16], last_pad: i32) -> bool {
             // The firmware will not open Chop while 16 Levels is active.
             // SAFETY: `event` belongs to the current button callback.
             if !unsafe {
-                mpc_sample_sdk::event::replay_button(
+                mpc_sample_sdk::replay_button(
                     event,
                     u8::try_from(crate::buttons::KEY_LEVELS).unwrap_or(0),
                 )
@@ -453,7 +453,7 @@ pub fn run_start(busy: bool, event: &[u8; 16], last_pad: i32) -> bool {
         }
         if !open_pending {
             // SAFETY: `event` belongs to the current button callback.
-            if !unsafe { mpc_sample_sdk::event::replay_button(event, crate::ui::CHOP_KEY) } {
+            if !unsafe { mpc_sample_sdk::replay_button(event, crate::ui::CHOP_KEY) } {
                 status::set_status("Spectral: cannot open Chop");
                 return false;
             }

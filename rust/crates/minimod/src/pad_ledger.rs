@@ -8,7 +8,7 @@
 use core::sync::atomic::{AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use mpc_sample_sdk::Flow;
 
-const PADS: usize = 128;
+const PADS: usize = crate::pad_layout::PADS;
 const PER_PAD: usize = 8;
 const FREE: u64 = 0;
 const WRITING: u64 = 1;

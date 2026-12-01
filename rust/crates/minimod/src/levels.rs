@@ -12,6 +12,61 @@
 //! plus 0 or 5 fine steps — never as a fraction of a semitone, which the
 //! semitone slot cannot carry.
 
+use mpc_sample_sdk::state::Global;
+
+/// The state the 16 Levels page keeps.
+#[derive(Clone, Copy, Debug)]
+struct State {
+    octave: i32,
+    microtonal: bool,
+}
+
+impl State {
+    const fn new() -> Self {
+        Self {
+            octave: 0,
+            microtonal: false,
+        }
+    }
+}
+
+static STATE: Global<State> = Global::new(State::new());
+
+/// The 16 Levels octave shift.
+#[must_use]
+pub fn octave() -> i32 {
+    // SAFETY: the UI thread owns this state.
+    unsafe { STATE.with(|state| state.octave) }
+}
+
+/// Whether the 16 Levels grid plays half semitones.
+#[must_use]
+pub fn microtonal() -> bool {
+    // SAFETY: the UI thread owns this state.
+    unsafe { STATE.with(|state| state.microtonal) }
+}
+
+/// Set the 16 Levels octave shift.
+pub fn set_octave(octave: i32) {
+    // SAFETY: the UI thread owns this state.
+    unsafe { STATE.with_mut(|state| state.octave = octave) };
+}
+
+/// Turn the half-semitone grid on or off; returns whether it changed.
+pub fn set_microtonal(on: bool) -> bool {
+    let mut changed = false;
+    // SAFETY: the UI thread owns this state.
+    unsafe {
+        STATE.with_mut(|state| {
+            if state.microtonal != on {
+                state.microtonal = on;
+                changed = true;
+            }
+        });
+    }
+    changed
+}
+
 /// Semitones one press moves the row by.
 pub const SEMITONES_PER_STEP: i32 = 8;
 /// How far the shift may go, in presses.
@@ -96,7 +151,7 @@ pub static g_levels_fine_result: core::sync::atomic::AtomicI32 =
 /// Apply the 16 Levels grid and shift to an offset the app computed.
 #[must_use]
 pub fn apply(applied: i32) -> i32 {
-    let pitch = pitch(applied, crate::ui::octave(), crate::ui::microtonal());
+    let pitch = pitch(applied, octave(), microtonal());
     g_levels_pitch_calls.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     g_levels_pitch_result.store(pitch.semitones, core::sync::atomic::Ordering::Relaxed);
     g_levels_fine_result.store(pitch.fine, core::sync::atomic::Ordering::Relaxed);
@@ -106,7 +161,7 @@ pub fn apply(applied: i32) -> i32 {
 /// The fine-tune steps for the same pad, written in the fine-tune slot.
 #[must_use]
 pub fn apply_fine(applied: i32) -> i32 {
-    pitch(applied, crate::ui::octave(), crate::ui::microtonal()).fine
+    pitch(applied, octave(), microtonal()).fine
 }
 
 #[cfg(test)]

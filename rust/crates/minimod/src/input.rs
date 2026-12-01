@@ -166,7 +166,7 @@ pub(crate) struct CcDecision {
 }
 
 /// Which pads the app can address.
-const PADS: usize = 128;
+const PADS: usize = crate::pad_layout::PADS;
 const LOOPER_PADS: usize = crate::backend::looper::PADS;
 /// The 16 LEVELS key as a byte, for the replay.
 const LEVELS_KEY: u8 = buttons::KEY_LEVELS as u8;
@@ -278,7 +278,7 @@ fn defer_levels_press(
     if !gesture {
         // SAFETY: the press came from the page that is up now and the release
         // runs on its UI thread; the live check rejects a stale context.
-        let _ = unsafe { mpc_sample_sdk::event::replay_button_live(&press, LEVELS_KEY) };
+        let _ = unsafe { mpc_sample_sdk::replay_button_live(&press, LEVELS_KEY) };
     }
     Some(ButtonDecision {
         flow: Flow::Consume,
@@ -346,7 +346,7 @@ const fn button_flow(action: ButtonAction) -> Flow {
 /// Decide a pad edge on the independent live input path.
 #[must_use]
 pub(crate) fn pad(event: PadEvent) -> PadDecision {
-    let bass_page = crate::menu::live_bass_page();
+    let bass_page = crate::bass_page::live_open();
     let live = Modes {
         looper: crate::backend::looper::looper_is_open() != 0,
         spectral: crate::spectral::live_active(),
@@ -428,7 +428,7 @@ fn looper_pad(modes: Modes, event: PadEvent) -> Option<i32> {
 /// Decide a surface event independently from the app's pad press/release path.
 #[must_use]
 pub(crate) fn surface(event: SurfaceEvent) -> SurfaceDecision {
-    let bass_page = crate::menu::live_bass_page();
+    let bass_page = crate::bass_page::live_open();
     surface_with_modes(
         event,
         Modes {

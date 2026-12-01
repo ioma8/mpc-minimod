@@ -33,7 +33,7 @@ fn menu(graphics: usize) {
         state.bass_edit,
         state.busy,
         &crate::status::text(),
-        crate::menu::bass_knobs(),
+        crate::bass_page::knobs(),
     );
 }
 

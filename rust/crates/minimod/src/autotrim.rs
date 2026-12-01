@@ -5,16 +5,13 @@
 //! helpers, and the result is applied through the app's control surface so the
 //! page redraws its waveform exactly as if the user had moved the markers.
 
-use crate::pads;
 use crate::paint;
 use crate::paths;
 use crate::sample;
 use crate::selection;
 use crate::trim;
 use crate::wav;
-
-/// The pad the trim falls back to when nothing was pressed.
-const FALLBACK_PAD: i32 = 0;
+use mpc_sample_sdk::platform::trim as sdk_trim;
 
 /// Everything the trim reads from the caller.
 #[derive(Clone, Copy)]
@@ -63,7 +60,7 @@ fn selected_sample(surface: usize, last_pad: i32) -> Option<(i32, usize)> {
         // page state also belongs to its program's pad table, so resolve it
         // there instead of making AutoTrim depend on a cached surface.
         if let Some(program) = selection::program(current.state()) {
-            for pad in 0..128 {
+            for pad in 0..crate::pad_layout::COUNT {
                 if pads::pad_slot(program, pad) == Some(current.state()) {
                     return Some((pad, current.sample()));
                 }
@@ -76,7 +73,7 @@ fn selected_sample(surface: usize, last_pad: i32) -> Option<(i32, usize)> {
         // target; never fall back to a stale physical press.
         return None;
     }
-    if (0..128).contains(&last_pad) {
+    if (0..crate::pad_layout::COUNT).contains(&last_pad) {
         pads::sample_for_pad(surface, last_pad).map(|sample| (last_pad, sample))
     } else {
         None
@@ -90,26 +87,23 @@ fn selected_sample(surface: usize, last_pad: i32) -> Option<(i32, usize)> {
 /// trim command was submitted.
 #[must_use]
 pub fn run(context: Context) -> bool {
-    if crate::control::original().is_none() {
-        return failure("AutoTrim: control unavailable");
-    }
-    #[cfg(feature = "fw-1-4")]
-    let selected = {
-        // SAFETY: the paint hook records the live Sample page on this UI thread.
-        let Some(selected) = (unsafe { selection::current(paint::screen()) }) else {
+    let screen = paint::screen();
+    // SAFETY: the paint hook records the live Sample page on this UI thread.
+    let current = unsafe { selection::current(screen) };
+    #[cfg(feature = "fw-1-3")]
+    let (pad, sample, surface, control) = {
+        let Some((pad, sample)) = selected_sample(context.surface, context.last_pad) else {
             return failure("AutoTrim: select a pad");
         };
-        selected
+        (pad, sample, context.surface, context.control)
     };
     #[cfg(feature = "fw-1-4")]
-    let sample = selected.sample();
-    #[cfg(feature = "fw-1-3")]
-    let (control, surface) = (context.control, context.surface);
-    #[cfg(feature = "fw-1-3")]
-    let Some((pad, sample)) = selected_sample(surface, context.last_pad) else {
-        return failure("AutoTrim: select a pad");
+    let sample = {
+        let Some(current) = current else {
+            return failure("AutoTrim: select a pad");
+        };
+        current.sample()
     };
-    // the sample is the page's own object.
     let frames = sample::frames(sample);
     if frames == 0 {
         return failure("AutoTrim: sample is empty");
@@ -128,78 +122,41 @@ pub fn run(context: Context) -> bool {
     // The toast has to be armed first: the trim's own repaint is what paints the
     // page, so a toast set afterwards waits for an unrelated frame.
     paint::show_toast(LABELS[usize::try_from(context.step).unwrap_or(3).min(3)]);
-    // The app's control surface takes f32 frame indices, so a sample longer
-    // than 2^24 frames (about 6.3 minutes at 44.1 kHz) rounds the trim to the
-    // nearest frame.  That precision is the SDK's control API, not a choice
-    // here; the bound is exact for every shorter sample.
-    #[cfg(feature = "fw-1-4")]
+    if let Some(current) = current
+        && current.sample() != sample
     {
-        // SAFETY: the paint hook records the live Sample page on this UI thread.
-        let Some(current) = (unsafe { selection::current(paint::screen()) }) else {
-            return failure("AutoTrim: select a pad");
-        };
-        if current.sample() != sample {
-            return failure("AutoTrim: select a pad");
-        }
-        // SAFETY: this is the current selection on its UI thread; the SDK
-        // resolves the native control surface and the selected pad.
-        if !unsafe { current.set_trim_bounds(first, last) } {
-            return failure("AutoTrim: control unavailable");
-        }
-        crate::ui::minimod_repaint_screen();
-        true
+        return failure("AutoTrim: select a pad");
     }
+    // The 1.3 page model needs no control surface, but the surface path also
+    // redraws the waveform the way the user's marker move does. Keep that path
+    // when the surface is known; otherwise the SDK's trim owner handles both.
     #[cfg(feature = "fw-1-3")]
-    if surface == 0 {
-        // SAFETY: the paint hook records the live Sample page on this UI thread.
-        let Some(selected) = (unsafe { selection::current(paint::screen()) }) else {
-            return failure("AutoTrim: select a pad");
-        };
-        if selected.sample() != sample {
-            return failure("AutoTrim: select a pad");
-        }
-        // SAFETY: this is the current selection on its UI thread.
-        if !unsafe { selected.set_trim_bounds(first, last) } {
-            return failure("AutoTrim: control unavailable");
+    if surface != 0 {
+        // SAFETY: the objects came from the app's control hook or the validated
+        // current page; these are the selected pad's trim values.
+        unsafe {
+            crate::control::set_trim(control, surface, pad, first, last.saturating_add(1));
         }
         crate::ui::minimod_repaint_screen();
         return true;
     }
-    #[cfg(feature = "fw-1-3")]
-    // SAFETY: the objects came from the app's control hook or the validated
-    // current page; these are the selected pad's trim values.
-    unsafe {
-        crate::control::set_trim(control, surface, pad, first, last.saturating_add(1));
+    let Some(current) = current else {
+        return failure("AutoTrim: select a pad");
+    };
+    // SAFETY: this is the current selection on its UI thread; the SDK resolves
+    // the native surface or the page model for this profile.
+    if unsafe { sdk_trim::apply(&current, first, last) } {
+        crate::ui::minimod_repaint_screen();
+        true
+    } else {
+        failure("AutoTrim: control unavailable")
     }
-    #[cfg(feature = "fw-1-3")]
-    true
 }
 
 fn failure(message: &str) -> bool {
     paint::show_toast(message);
     crate::ui::minimod_repaint_screen();
     false
-}
-
-/// The note the selected pad's sample plays at its original speed, C3 when the
-/// surface has not been seen or the chain is unreadable.
-#[must_use]
-pub fn pad_root(pad: i32) -> i32 {
-    let pad = if (0..128).contains(&pad) {
-        pad
-    } else {
-        FALLBACK_PAD
-    };
-    // only the UI thread writes the surface.
-    let surface = crate::control::surface();
-    if surface == 0 {
-        // SAFETY: the recorded Sample page is live on the UI callback thread.
-        return unsafe { selection::current(paint::screen()) }
-            .map_or(sample::DEFAULT_ROOT, |selected| {
-                sample::root_note(selected.sample())
-            });
-    }
-    pads::sample_for_pad(surface, pad).map_or(sample::DEFAULT_ROOT, sample::root_note)
 }
 
 /// The first and last audible frames at `ratio` of the peak.

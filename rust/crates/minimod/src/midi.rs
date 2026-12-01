@@ -56,7 +56,7 @@ pub struct MidiState {
     /// Whether that property is waiting to be learned.
     pub pad_prop_pending: AtomicI32,
     /// Notes the mod is holding open, so a release can be matched.
-    pub replayed: [AtomicU8; 128],
+    pub replayed: [AtomicU8; crate::pad_layout::PADS],
     /// How many notes the mod has replayed, for diagnostics and tests.
     pub chromatic_count: AtomicU32,
     /// The last note it replayed.
@@ -77,7 +77,7 @@ impl MidiState {
             pad_tune_mode: AtomicI32::new(0),
             pad_prop_val: AtomicI32::new(0),
             pad_prop_pending: AtomicI32::new(0),
-            replayed: [const { AtomicU8::new(0) }; 128],
+            replayed: [const { AtomicU8::new(0) }; crate::pad_layout::PADS],
             chromatic_count: AtomicU32::new(0),
             chromatic_note: AtomicI32::new(0),
             chromatic_delta: AtomicI32::new(0),
@@ -153,9 +153,9 @@ enum Claim {
 /// Each note owns a few slots so overlapping sources keep their own targets.
 /// Presses never allocate or wait; at capacity, new presses use native playback.
 struct NoteLedger {
-    slots: [[NoteSlot; PER_NOTE]; 128],
+    slots: [[NoteSlot; PER_NOTE]; crate::pad_layout::PADS],
     next: AtomicU64,
-    native: [AtomicU32; 128],
+    native: [AtomicU32; crate::pad_layout::PADS],
 }
 
 impl NoteLedger {
@@ -165,9 +165,9 @@ impl NoteLedger {
     )]
     const fn new() -> Self {
         Self {
-            slots: [const { [const { NoteSlot::new() }; PER_NOTE] }; 128],
+            slots: [const { [const { NoteSlot::new() }; PER_NOTE] }; crate::pad_layout::PADS],
             next: AtomicU64::new(0),
-            native: [const { AtomicU32::new(0) }; 128],
+            native: [const { AtomicU32::new(0) }; crate::pad_layout::PADS],
         }
     }
 
@@ -439,7 +439,7 @@ fn decide(state: &MidiState, targets: &NoteLedger, facts: NoteFacts, last_pad: i
     }
     let target = Target {
         pad: u8::try_from(state.pad_level_byte.load(Ordering::Acquire)).unwrap_or(0),
-        row: i32::from(facts.number) - crate::autotrim::pad_root(last_pad),
+        row: i32::from(facts.number) - crate::tuning::pad_root(last_pad),
         context,
     };
     match targets.reserve(facts.source, facts.number, target) {
@@ -487,7 +487,7 @@ pub fn toggle_levels(last_pad: i32) {
     let pad = last_pad;
     let levels = g_midi.levels.load(Ordering::Acquire);
     let next = i32::from(levels == 0);
-    if next != 0 && (0..16).contains(&pad) {
+    if next != 0 && (0..i32::try_from(crate::pad_layout::GRID).unwrap_or(0)).contains(&pad) {
         g_midi
             .pad_level_byte
             .store(u32::try_from(pad).unwrap_or(0), Ordering::Release);

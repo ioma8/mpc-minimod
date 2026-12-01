@@ -45,9 +45,9 @@ impl Mod for Minimod {
                 crate::ui::minimod_repaint_screen();
             }
             Some(crate::input::EncoderAction::SynthKindStep(direction)) => {
-                let kind = crate::menu::step_bass_kind(direction);
+                let kind = crate::bass_page::step_kind(direction);
                 crate::backend::bass::preview_set_kind(kind);
-                let knobs = crate::menu::bass_knobs();
+                let knobs = crate::bass_page::knobs();
                 crate::backend::bass::preview_set_params(knobs[0], knobs[1], knobs[2]);
                 crate::ui::minimod_repaint_screen();
             }
@@ -106,9 +106,9 @@ impl Mod for Minimod {
                 crate::settings::save(crate::backend::looper::looper_master());
             }
             Some(crate::input::CcAction::BassKnob(index, amount)) => {
-                let mut knobs = crate::menu::bass_knobs();
+                let mut knobs = crate::bass_page::knobs();
                 knobs[index] = amount;
-                crate::menu::set_bass_knobs(knobs);
+                crate::bass_page::set_knobs(knobs);
                 crate::backend::bass::preview_set_params(knobs[0], knobs[1], knobs[2]);
                 crate::ui::minimod_repaint_screen();
             }
