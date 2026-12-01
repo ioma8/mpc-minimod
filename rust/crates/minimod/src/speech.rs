@@ -1,19 +1,18 @@
 //! Direct-ALSA voice dictation for the native Save Project name field.
 
-use std::ffi::{CStr, CString, c_char};
+use std::ffi::CString;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use mpc_sample_sdk::{ButtonEvent, event::button};
 
 mod backend;
 mod capture;
+mod editor;
 
 const SAVE_CANCEL: u32 = 0x0c;
 const SAVE_DO_IT: u32 = 0x0e;
 
-static SAVE_SCREEN: AtomicBool = AtomicBool::new(false);
-static EDITOR: AtomicUsize = AtomicUsize::new(0);
 static SESSION: AtomicBool = AtomicBool::new(false);
 static GENERATION: AtomicUsize = AtomicUsize::new(0);
 // Serialize session transitions and copying the finished recording, so an old
@@ -22,21 +21,9 @@ static SESSION_LOCK: Mutex<()> = Mutex::new(());
 static ERROR: AtomicBool = AtomicBool::new(false);
 static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
 static SAMPLE_RECORD_KEY_OWNED: AtomicBool = AtomicBool::new(false);
-static PENDING: AtomicPtr<c_char> = AtomicPtr::new(std::ptr::null_mut());
-/// Where the Save screen's editor pointer can sit, across firmware builds.
-const PROJECT_SAVE_EDITOR_SCAN: core::ops::Range<usize> = 0x800..0x1400;
-const PROJECT_SAVE_EDITOR_STEP: usize = 0x8;
-
-/// Observe the text and destination pointers exposed by the SDK's native string hook.
-pub(crate) fn observe_assignment(_dest: usize, text: &CStr) {
-    if text.to_bytes() == b"Create name" {
-        // Only forget the editor. `SAVE_SCREEN` is armed by the screen's own
-        // paint: this label is also assigned while the dialog is merely being
-        // built at startup, and arming there swallowed SAMPLE RECORD for the
-        // whole session.
-        EDITOR.store(0, Ordering::Release);
-    }
-}
+pub(crate) use editor::{
+    is_project_save_screen, observe_assignment, observe_paint, observe_repaint, on_repaint,
+};
 
 /// Whether dictation owns this SAMPLE RECORD press.
 ///
@@ -47,32 +34,13 @@ fn intercepts(event: &ButtonEvent, save_screen: bool, session: bool) -> bool {
     event.pressed && event.code == button::SAMPLE_RECORD && (save_screen || session)
 }
 
-/// Arm dictation when the save screen is painted.
-///
-/// The app paints a screen when it is shown and does not paint the save screen at
-/// startup, so this is the reliable "the dialog is open" signal; the repaint hook
-/// misses it and the `Create name` label is assigned while the dialog is merely
-/// built at boot. Disarming stays with the dialog's own buttons, because the
-/// Sample page also paints behind the dialog.
-pub(crate) fn observe_paint(component: usize) {
-    if is_project_save_screen(component) {
-        SAVE_SCREEN.store(true, Ordering::Release);
-    }
-}
-
 /// Handle dictation controls while the native Save Project dialog is open.
 pub(crate) fn on_button(event: &ButtonEvent) -> bool {
     // The app reports the dialog closing through its buttons, but if the
     // editor object went away while the latch is set (a path the mod does not
     // see), clear it so the next SAMPLE RECORD belongs to the app again.
-    if SAVE_SCREEN.load(Ordering::Acquire) {
-        let editor = EDITOR.load(Ordering::Acquire);
-        if editor != 0
-            && mpc_sample_sdk::image::read_pointer(editor)
-                != Some(mpc_sample_sdk::text_editor_vtable())
-        {
-            close_screen();
-        }
+    if editor::save_screen() && editor::stale() {
+        close_screen();
     }
 
     if !event.pressed {
@@ -82,7 +50,7 @@ pub(crate) fn on_button(event: &ButtonEvent) -> bool {
 
     if intercepts(
         event,
-        SAVE_SCREEN.load(Ordering::Acquire),
+        editor::save_screen(),
         SESSION.load(Ordering::Acquire),
     ) {
         SAMPLE_RECORD_KEY_OWNED.store(true, Ordering::Release);
@@ -96,7 +64,7 @@ pub(crate) fn on_button(event: &ButtonEvent) -> bool {
         return true;
     }
 
-    if !SAVE_SCREEN.load(Ordering::Acquire) {
+    if !editor::save_screen() {
         return false;
     }
 
@@ -104,76 +72,6 @@ pub(crate) fn on_button(event: &ButtonEvent) -> bool {
         close_screen();
     }
     false
-}
-
-/// Apply a completed transcript during the native text field's next repaint.
-pub(crate) fn on_repaint() {
-    if !SAVE_SCREEN.load(Ordering::Acquire) {
-        return;
-    }
-    let editor = EDITOR.load(Ordering::Acquire);
-    if editor == 0 {
-        return;
-    }
-    let ptr = PENDING.swap(std::ptr::null_mut(), Ordering::AcqRel);
-    if ptr.is_null() {
-        return;
-    }
-    // SAFETY: PENDING owns this CString until it is removed here.
-    let text = unsafe { CString::from_raw(ptr) };
-    // SAFETY: observe_repaint validates this as the current Save Project
-    // TextEditor, and this callback runs on its owning UI thread.
-    let assigned = unsafe { mpc_sample_sdk::replace_native_text_editor(editor, &text) };
-    if assigned {
-        crate::status::set_status("Voice: name inserted");
-    } else {
-        let replacement = text.into_raw();
-        let _ = PENDING.compare_exchange(
-            std::ptr::null_mut(),
-            replacement,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        );
-    }
-    crate::ui::request_repaint();
-}
-
-pub(crate) fn observe_repaint(component: usize) {
-    if !is_project_save_screen(component) {
-        return;
-    }
-    // The screen paints itself when it is shown and never at startup, so this is
-    // the only place that arms dictation. The `Create name` label is not usable
-    // here: it is assigned while the dialog is built at startup, which armed the
-    // shortcut for the whole session and swallowed the app's SAMPLE RECORD.
-    SAVE_SCREEN.store(true, Ordering::Release);
-    // The editor sits at a fixed field of the dialog's object, but that field
-    // moves between firmware builds. Find the live editor by its own vtable in
-    // a bounded window of the screen object instead of guessing the offset.
-    let vtable = mpc_sample_sdk::text_editor_vtable();
-    let cached = EDITOR.load(Ordering::Acquire);
-    if cached != 0 && mpc_sample_sdk::image::read_pointer(cached) == Some(vtable) {
-        return;
-    }
-    let mut offset = PROJECT_SAVE_EDITOR_SCAN.start;
-    while offset < PROJECT_SAVE_EDITOR_SCAN.end {
-        let editor = component
-            .checked_add(offset)
-            .and_then(mpc_sample_sdk::image::read_pointer);
-        if let Some(editor) = editor
-            && mpc_sample_sdk::image::read_pointer(editor) == Some(vtable)
-        {
-            EDITOR.store(editor, Ordering::Release);
-            return;
-        }
-        offset += PROJECT_SAVE_EDITOR_STEP;
-    }
-}
-
-pub(crate) fn is_project_save_screen(component: usize) -> bool {
-    component != 0
-        && mpc_sample_sdk::image::read_pointer(component)
-            == Some(mpc_sample_sdk::project_save_screen_vtable())
 }
 
 pub(crate) fn overlay_state() -> Option<(String, bool)> {
@@ -249,7 +147,7 @@ fn run(generation: usize) {
     let _session = SESSION_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if GENERATION.load(Ordering::Acquire) != generation || !SAVE_SCREEN.load(Ordering::Acquire) {
+    if GENERATION.load(Ordering::Acquire) != generation || !editor::save_screen() {
         // The dialog went away mid-session. Drop this session instead of returning
         // with `SESSION` still set, which would keep the dictation gesture armed
         // for the rest of the run.
@@ -263,12 +161,7 @@ fn run(generation: usize) {
     match result {
         Ok(name) => match CString::new(name) {
             Ok(text) => {
-                let replacement = text.into_raw();
-                let old = PENDING.swap(replacement, Ordering::AcqRel);
-                if !old.is_null() {
-                    // SAFETY: PENDING returned the prior owned CString pointer.
-                    unsafe { drop(CString::from_raw(old)) };
-                }
+                editor::set_pending(text);
                 crate::status::set_status("Voice: name ready");
             }
             Err(_) => crate::status::set_status("Voice: invalid name"),
@@ -321,17 +214,11 @@ fn close_screen() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     GENERATION.fetch_add(1, Ordering::AcqRel);
-    SAVE_SCREEN.store(false, Ordering::Release);
     ERROR.store(false, Ordering::Release);
-    EDITOR.store(0, Ordering::Release);
     STOP_REQUESTED.store(true, Ordering::Release);
     capture::cancel();
     SESSION.store(false, Ordering::Release);
-    let old = PENDING.swap(std::ptr::null_mut(), Ordering::AcqRel);
-    if !old.is_null() {
-        // SAFETY: PENDING owned this CString and no native assignment received it.
-        unsafe { drop(CString::from_raw(old)) };
-    }
+    editor::close();
 }
 
 #[cfg(test)]
