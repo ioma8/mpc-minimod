@@ -9,14 +9,29 @@ use crate::buttons::{
     self, Action as ButtonAction, Context as ButtonContext, Held, Modals, OctaveKeys,
     Screens as ButtonScreens,
 };
-use crate::pad_ledger::{ForcedRelease, PadLedger};
+use crate::pad_ledger::{ForcedRelease, PadLedger, SURFACE_PADS};
 use crate::routing::{self, Context as CcContext, Jobs, Route, Screens as CcScreens};
 use core::sync::atomic::{AtomicI32, Ordering};
 use mpc_sample_sdk::{ButtonEvent, CcEvent, EncoderEvent, Flow, PadAction, PadEvent, SurfaceEvent};
 
 /// Pad history is independent of the UI module lock.
-static PAD_LEDGER: PadLedger = PadLedger::new();
-static LAST_PAD: AtomicI32 = AtomicI32::new(-1);
+static PADS_HELD: PadHistory = PadHistory::new();
+
+struct PadHistory {
+    ledger: PadLedger,
+    last_pad: AtomicI32,
+    last_key: AtomicI32,
+}
+
+impl PadHistory {
+    const fn new() -> Self {
+        Self {
+            ledger: PadLedger::new(),
+            last_pad: AtomicI32::new(-1),
+            last_key: AtomicI32::new(-1),
+        }
+    }
+}
 
 /// The UI-owned button and encoder history.
 #[derive(Clone, Debug)]
@@ -54,27 +69,28 @@ impl Default for State {
 /// Last physical pad whose press was forwarded to the app.
 #[must_use]
 pub(crate) fn last_pad() -> i32 {
-    LAST_PAD.load(Ordering::Acquire)
+    PADS_HELD.last_pad.load(Ordering::Acquire)
 }
 
 /// Cancel in-flight forwards before closing the looper.
 pub(crate) fn cancel_forwarding() {
-    PAD_LEDGER.cancel_forwarding();
+    PADS_HELD.ledger.cancel_forwarding();
 }
 
 /// Claim an app-owned pad for a synthetic note-off.
 pub(crate) fn take_forwarded_release() -> Option<ForcedRelease> {
-    PAD_LEDGER.take_forwarded()
+    PADS_HELD.ledger.take_forwarded()
 }
 
 /// Complete a synthetic note-off claim.
 pub(crate) fn finish_forced_release(claim: &ForcedRelease) {
-    PAD_LEDGER.finish_forced(claim);
+    PADS_HELD.ledger.finish_forced(claim);
 }
 
 /// Complete a pad press after the native handler has returned.
 pub(crate) fn finish_pad_press(event: PadEvent, token: u64, sent: bool) -> bool {
-    usize::try_from(event.pad).is_ok_and(|pad| PAD_LEDGER.finish_press(pad, token, sent))
+    pad_key(event, mpc_sample_sdk::event::current_surface_event())
+        .is_some_and(|key| PADS_HELD.ledger.finish_press(key, token, sent))
 }
 
 /// The feature modes the input policy observes for one event.
@@ -287,72 +303,83 @@ pub(crate) fn pad(event: PadEvent) -> PadDecision {
         erase: mpc_sample_sdk::erase(),
         ..Modes::default()
     };
-    let event = physical_release(event, mpc_sample_sdk::event::current_surface_event());
-    route_pad(&PAD_LEDGER, &LAST_PAD, event, live)
+    route_pad(
+        &PADS_HELD,
+        event,
+        mpc_sample_sdk::event::current_surface_event(),
+        live,
+    )
 }
 
-// In Chop mode the native release names the sample pad, while the enclosing
-// surface event still names the physical chop pad that reserved the ledger.
-fn physical_release(mut event: PadEvent, surface: Option<SurfaceEvent>) -> PadEvent {
-    if event.action == PadAction::Release
-        && let Some(surface) = surface
-        && (surface.kind == 0x80 || (surface.kind == 0x90 && surface.velocity == 0))
-        && (0..16).contains(&surface.code)
+// Use the same physical identity for both edges. In Chop mode the native
+// press can name a chop and the release can name the underlying sample.
+fn pad_key(event: PadEvent, surface: Option<SurfaceEvent>) -> Option<usize> {
+    if let Some(surface) = surface
+        && let Ok(code) = usize::try_from(surface.code)
+        && code < SURFACE_PADS
+        && match event.action {
+            PadAction::Press => surface.is_pad_press(),
+            PadAction::Release => {
+                surface.kind == 0x80 || (surface.kind == 0x90 && surface.velocity == 0)
+            }
+        }
     {
-        event.pad = surface.code;
+        return Some(PADS + code);
     }
-    // Some native releases do not name a sample pad. Pair them with the pad
-    // whose press was last forwarded rather than leaving the ledger slot owned.
-    if event.action == PadAction::Release && pad_index(event.pad).is_none() {
-        event.pad = LAST_PAD.load(Ordering::Acquire);
-    }
-    event
+    pad_index(event.pad)
 }
 
 fn route_pad(
-    ledger: &PadLedger,
-    last_pad: &AtomicI32,
+    history: &PadHistory,
     event: PadEvent,
+    surface: Option<SurfaceEvent>,
     modes: Modes,
 ) -> PadDecision {
-    let modal = (modes.looper && event.pad >= 0)
+    let key = pad_key(event, surface).or_else(|| {
+        if event.action == PadAction::Release {
+            usize::try_from(history.last_key.load(Ordering::Acquire)).ok()
+        } else {
+            None
+        }
+    });
+    let policy_pad = key.map_or(event.pad, |key| i32::try_from(key % PADS).unwrap_or(-1));
+    let modal = (modes.looper && policy_pad >= 0)
         || modes.spectral
         || (modes.menu
             && modes.bass_edit
-            && usize::try_from(event.pad).is_ok_and(|pad| pad < PREVIEW_PADS));
+            && usize::try_from(policy_pad).is_ok_and(|pad| pad < PREVIEW_PADS));
     let mut flow = if modal { Flow::Consume } else { Flow::Forward };
     let mut token = 0;
-    let mut accepted = true;
-    if let Some(pad) = pad_index(event.pad) {
-        match event.action {
-            PadAction::Press => {
-                if let Some(reserved) = ledger.press(pad, event.input, event.source, !modal) {
+    let mut looper_pad = looper_pad(modes, event);
+    match event.action {
+        PadAction::Press => {
+            if let Some(key) = key {
+                if let Some(reserved) = history.ledger.press(key, event, !modal) {
                     token = reserved;
-                    if !modal {
-                        last_pad.store(event.pad, Ordering::Release);
-                    }
-                } else if modal {
-                    flow = Flow::Consume;
-                    accepted = false;
                 } else {
-                    // The ledger is an ownership aid, not an audio gate. If a
-                    // stale press filled every slot, still let this pad play;
-                    // its release is forwarded as an unmatched edge below.
-                    last_pad.store(event.pad, Ordering::Release);
+                    flow = Flow::Consume;
+                    looper_pad = None;
                 }
             }
-            PadAction::Release => flow = ledger.release(pad, event.input, event.source, !modal),
+            if flow == Flow::Forward {
+                history.last_pad.store(event.pad, Ordering::Release);
+                history.last_key.store(
+                    key.and_then(|key| i32::try_from(key).ok()).unwrap_or(-1),
+                    Ordering::Release,
+                );
+            }
         }
-    } else if event.action == PadAction::Press && !modal {
-        last_pad.store(event.pad, Ordering::Release);
+        PadAction::Release => {
+            if let Some(key) = key
+                && let Some(owner) = history.ledger.release(key, event.input, event.source)
+            {
+                flow = owner;
+            }
+        }
     }
     PadDecision {
         flow,
-        looper_pad: if accepted {
-            looper_pad(modes, event)
-        } else {
-            None
-        },
+        looper_pad,
         shift: modes.shift,
         erase: modes.erase,
         token,
@@ -493,8 +520,6 @@ fn modes() -> Modes {
 
 #[cfg(test)]
 mod tests {
-    use core::sync::atomic::Ordering;
-
     use super::{
         ButtonAction, CcAction, EncoderAction, Modes, State, button_flow, button_with_modes,
         decide_button, decide_cc, encoder_with_modes, route_pad, surface_with_modes,
@@ -581,65 +606,83 @@ mod tests {
 
     #[test]
     fn a_forwarded_pad_keeps_its_release_across_modal_changes_and_sources() {
-        let ledger = super::PadLedger::new();
-        let last = super::AtomicI32::new(-1);
-        let press = route_pad(&ledger, &last, pad(PadAction::Press, 1), modes());
+        let history = super::PadHistory::new();
+        let press = route_pad(&history, pad(PadAction::Press, 1), None, modes());
         assert_eq!(press.flow, Flow::Forward);
-        assert!(!ledger.finish_press(0, press.token, true));
+        assert!(!history.ledger.finish_press(0, press.token, true));
         let modal = Modes {
             looper: true,
             ..modes()
         };
         assert_eq!(
-            route_pad(&ledger, &last, pad(PadAction::Press, 2), modal).flow,
+            route_pad(&history, pad(PadAction::Press, 2), None, modal).flow,
             Flow::Consume
         );
         assert_eq!(
-            route_pad(&ledger, &last, pad(PadAction::Release, 2), modes()).flow,
+            route_pad(&history, pad(PadAction::Release, 2), None, modes()).flow,
             Flow::Consume
         );
         assert_eq!(
-            route_pad(&ledger, &last, pad(PadAction::Release, 1), modal).flow,
+            route_pad(&history, pad(PadAction::Release, 1), None, modal).flow,
             Flow::Forward
         );
     }
 
     #[test]
     fn a_full_ledger_does_not_silence_a_pad() {
-        let ledger = super::PadLedger::new();
-        let last = super::AtomicI32::new(-1);
+        let history = super::PadHistory::new();
         for _ in 0..crate::pad_ledger::PAD_LEDGER_CAPACITY {
-            let decision = route_pad(&ledger, &last, pad(PadAction::Press, 5), modes());
+            let decision = route_pad(&history, pad(PadAction::Press, 5), None, modes());
             assert_eq!(decision.flow, Flow::Forward);
-            assert!(!ledger.finish_press(0, decision.token, true));
+            assert!(!history.ledger.finish_press(0, decision.token, true));
         }
-        let press = route_pad(&ledger, &last, pad(PadAction::Press, 5), modes());
-        assert_eq!(press.flow, Flow::Forward, "a full ledger must still play");
-        assert_eq!(press.token, 0);
+        for _ in 0..crate::pad_ledger::PAD_LEDGER_CAPACITY {
+            let press = route_pad(&history, pad(PadAction::Press, 5), None, modes());
+            assert_eq!(press.flow, Flow::Forward, "a full ledger must still play");
+            assert_eq!(press.token, 0);
+        }
+        for _ in 0..(2 * crate::pad_ledger::PAD_LEDGER_CAPACITY) {
+            assert_eq!(
+                route_pad(&history, pad(PadAction::Release, 5), None, modes()).flow,
+                Flow::Forward,
+                "every native release must reach the app, even without a ledger slot"
+            );
+        }
+        let modal = Modes {
+            looper: true,
+            ..modes()
+        };
         assert_eq!(
-            route_pad(&ledger, &last, pad(PadAction::Release, 5), modes()).flow,
-            Flow::Forward,
-            "the unowned release must still reach the app"
+            route_pad(&history, pad(PadAction::Release, 5), None, modal).flow,
+            Flow::Consume,
+            "an unowned release still obeys the active modal"
         );
+        let next = route_pad(&history, pad(PadAction::Press, 5), None, modes());
+        assert_ne!(next.token, 0, "the ledger must recover after releases");
     }
 
     #[test]
     fn releases_with_an_unset_pad_use_the_last_forwarded_pad() {
-        let ledger = super::PadLedger::new();
-        let last = super::AtomicI32::new(-1);
-        super::LAST_PAD.store(2, Ordering::Release);
+        let history = super::PadHistory::new();
         for _ in 0..crate::pad_ledger::PAD_LEDGER_CAPACITY {
             let mut press = pad(PadAction::Press, 5);
             press.pad = 2;
-            let decision = route_pad(&ledger, &last, press, modes());
+            let decision = route_pad(&history, press, None, modes());
             assert_eq!(decision.flow, Flow::Forward);
-            assert!(!ledger.finish_press(2, decision.token, true));
+            assert!(!history.ledger.finish_press(2, decision.token, true));
             let mut release = pad(PadAction::Release, 5);
             release.pad = -1;
-            let paired = super::physical_release(release, None);
-            assert_eq!(paired.pad, 2);
             assert_eq!(
-                route_pad(&ledger, &last, paired, modes()).flow,
+                route_pad(
+                    &history,
+                    release,
+                    None,
+                    Modes {
+                        looper: true,
+                        ..modes()
+                    }
+                )
+                .flow,
                 Flow::Forward,
                 "an unset release pad must still free its press"
             );
@@ -648,40 +691,34 @@ mod tests {
 
     #[test]
     fn repeated_taps_with_a_changed_release_input_do_not_fill_the_ledger() {
-        let ledger = super::PadLedger::new();
-        let last = super::AtomicI32::new(-1);
+        let history = super::PadHistory::new();
         for _ in 0..crate::pad_ledger::PAD_LEDGER_CAPACITY {
             let mut press = pad(PadAction::Press, 5);
             press.input = 10;
-            let decision = route_pad(&ledger, &last, press, modes());
+            let decision = route_pad(&history, press, None, modes());
             assert_eq!(decision.flow, Flow::Forward);
-            assert!(!ledger.finish_press(0, decision.token, true));
+            assert!(!history.ledger.finish_press(0, decision.token, true));
 
             let mut release = pad(PadAction::Release, 5);
             release.input = 11;
             assert_eq!(
-                route_pad(&ledger, &last, release, modes()).flow,
+                route_pad(&history, release, None, modes()).flow,
                 Flow::Forward,
                 "a release whose input id changed must still free its press"
             );
         }
         let mut press = pad(PadAction::Press, 5);
         press.input = 10;
-        assert_eq!(
-            route_pad(&ledger, &last, press, modes()).flow,
-            Flow::Forward,
-            "the pad must still accept the ninth tap"
-        );
+        let next = route_pad(&history, press, None, modes());
+        assert_ne!(next.token, 0, "the ninth tap must still reserve a slot");
     }
 
     #[test]
-    fn chop_releases_match_the_physical_pad_across_repeated_hits() {
-        let ledger = super::PadLedger::new();
-        let last = super::AtomicI32::new(-1);
+    fn chop_edges_keep_their_owner_when_native_pad_ids_disagree() {
+        let history = super::PadHistory::new();
         let mut press = pad(PadAction::Press, 0);
-        press.pad = 2;
-        let mut release = pad(PadAction::Release, 1);
-        release.pad = 0;
+        press.pad = 18;
+        let release = pad(PadAction::Release, 1);
         let surface = SurfaceEvent {
             surface: 1,
             code: 2,
@@ -690,21 +727,52 @@ mod tests {
             note: 42,
             velocity: 0,
         };
-        for _ in 0..20 {
-            let decision = route_pad(&ledger, &last, press, modes());
-            assert_eq!(decision.flow, Flow::Forward);
-            assert!(!ledger.finish_press(2, decision.token, true));
-            let paired = super::physical_release(release, Some(surface));
+        let modal = Modes {
+            looper: true,
+            ..modes()
+        };
+        let down = SurfaceEvent {
+            kind: 0x90,
+            velocity: 100,
+            ..surface
+        };
+        let key = super::pad_key(press, Some(down)).unwrap();
+        for kind in [0x80, 0x90] {
+            for _ in 0..32 {
+                let decision = route_pad(&history, press, Some(down), modes());
+                assert_eq!(decision.flow, Flow::Forward);
+                assert_ne!(decision.token, 0, "each tap must reserve a slot");
+                assert!(!history.ledger.finish_press(key, decision.token, true));
+                let up = SurfaceEvent { kind, ..surface };
+                assert_eq!(
+                    route_pad(&history, release, Some(up), modal).flow,
+                    Flow::Forward,
+                    "an owned release must reach the app even if a modal opened"
+                );
+            }
+        }
+        for _ in 0..32 {
             assert_eq!(
-                route_pad(&ledger, &last, paired, modes()).flow,
-                Flow::Forward
-            );
-            assert_eq!(
-                release.pad, 0,
-                "the firmware's original release is unchanged"
+                route_pad(&history, press, Some(down), modal).flow,
+                Flow::Consume
             );
         }
-        assert_eq!(super::physical_release(release, None).pad, 0);
+        let decision = route_pad(&history, press, Some(down), modes());
+        assert_ne!(decision.token, 0);
+        assert!(!history.ledger.finish_press(key, decision.token, true));
+        assert_eq!(
+            route_pad(&history, release, Some(surface), modes()).flow,
+            Flow::Forward,
+            "lost modal releases must not shadow a later native release"
+        );
+
+        let decision = route_pad(&history, press, Some(down), modes());
+        assert!(!history.ledger.finish_press(key, decision.token, true));
+        assert_eq!(
+            history.ledger.take_forwarded().unwrap().pad,
+            press.pad,
+            "a synthetic release needs the firmware pad, not the physical key"
+        );
     }
 
     #[test]

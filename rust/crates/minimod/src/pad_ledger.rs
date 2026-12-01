@@ -2,13 +2,14 @@
 //!
 //! A press publishes its owner before the app receives it.  A release claims
 //! the oldest matching press.  Fixed per-pad slots avoid allocation or waiting
-//! in a live callback; when full, a new press is refused rather than losing an
-//! existing release.
+//! in a live callback. At capacity, the input policy still routes the event
+//! without tracking a new owner.
 
 use core::sync::atomic::{AtomicI32, AtomicU64, AtomicUsize, Ordering};
-use mpc_sample_sdk::Flow;
+use mpc_sample_sdk::{Flow, PadEvent};
 
-const PADS: usize = crate::pad_layout::PADS;
+pub(crate) const SURFACE_PADS: usize = 16;
+const PAD_KEYS: usize = crate::pad_layout::PADS + SURFACE_PADS;
 const PER_PAD: usize = 8;
 #[cfg(test)]
 pub(crate) const PAD_LEDGER_CAPACITY: usize = PER_PAD;
@@ -39,6 +40,7 @@ struct Slot {
     state: AtomicU64,
     input: AtomicUsize,
     source: AtomicI32,
+    native_pad: AtomicI32,
 }
 
 impl Slot {
@@ -47,17 +49,18 @@ impl Slot {
             state: AtomicU64::new(FREE),
             input: AtomicUsize::new(0),
             source: AtomicI32::new(0),
+            native_pad: AtomicI32::new(0),
         }
     }
 }
 
 /// Fixed-capacity ownership of pad press/release pairs.
 pub(crate) struct PadLedger {
-    slots: [[Slot; PER_PAD]; PADS],
+    slots: [[Slot; PER_PAD]; PAD_KEYS],
     /// Active releases take priority over newly arriving presses.
-    releases: [AtomicUsize; PADS],
+    releases: [AtomicUsize; PAD_KEYS],
     /// Invalidate a press whose publication overlaps a release or mode close.
-    epochs: [AtomicU64; PADS],
+    epochs: [AtomicU64; PAD_KEYS],
     next: AtomicU64,
 }
 
@@ -75,6 +78,7 @@ pub(crate) struct ForcedRelease {
     pub pad: i32,
     pub input: usize,
     pub source: i32,
+    key: usize,
     index: usize,
     state: u64,
 }
@@ -86,25 +90,19 @@ impl PadLedger {
     )]
     pub(crate) const fn new() -> Self {
         Self {
-            slots: [const { [const { Slot::new() }; PER_PAD] }; PADS],
-            releases: [const { AtomicUsize::new(0) }; PADS],
-            epochs: [const { AtomicU64::new(0) }; PADS],
+            slots: [const { [const { Slot::new() }; PER_PAD] }; PAD_KEYS],
+            releases: [const { AtomicUsize::new(0) }; PAD_KEYS],
+            epochs: [const { AtomicU64::new(0) }; PAD_KEYS],
             next: AtomicU64::new(0),
         }
     }
 
-    /// Reserve a press. `None` rejects it; a nonzero token needs completion
-    /// after the SDK has forwarded the press to the firmware.
-    pub(crate) fn press(
-        &self,
-        pad: usize,
-        input: usize,
-        source: i32,
-        forwarded: bool,
-    ) -> Option<u64> {
-        let slots = self.slots.get(pad)?;
-        let releases = self.releases.get(pad)?;
-        let epoch = self.epochs.get(pad)?;
+    /// Reserve a press. `None` cancels a press racing with a release.
+    /// A zero token needs no completion (consumed or untracked).
+    pub(crate) fn press(&self, key: usize, event: PadEvent, forwarded: bool) -> Option<u64> {
+        let slots = self.slots.get(key)?;
+        let releases = &self.releases[key];
+        let epoch = &self.epochs[key];
         if releases.load(Ordering::SeqCst) != 0 {
             return None;
         }
@@ -118,7 +116,7 @@ impl PadLedger {
                 (next < (u64::MAX >> 8)).then_some(next + 1)
             })
         else {
-            return None;
+            return Some(0);
         };
         let writing = tagged(
             sequence,
@@ -129,15 +127,23 @@ impl PadLedger {
             },
         );
         for (index, slot) in slots.iter().enumerate() {
+            let state = slot.state.load(Ordering::Acquire);
+            // A new physical down supersedes a completed owner on that key.
+            // If its up was lost, it must not shadow the new press's release.
+            let physical = key >= crate::pad_layout::PADS;
+            if state != FREE && !(physical && matches!(state & STAGE_MASK, FORWARDED | CONSUMED)) {
+                continue;
+            }
             if slot
                 .state
-                .compare_exchange(FREE, writing, Ordering::AcqRel, Ordering::Acquire)
+                .compare_exchange(state, writing, Ordering::AcqRel, Ordering::Acquire)
                 .is_err()
             {
                 continue;
             }
-            slot.input.store(input, Ordering::Relaxed);
-            slot.source.store(source, Ordering::Relaxed);
+            slot.input.store(event.input, Ordering::Relaxed);
+            slot.source.store(event.source, Ordering::Relaxed);
+            slot.native_pad.store(event.pad, Ordering::Relaxed);
             let ready = restage(writing, if forwarded { ARMING } else { CONSUMED });
             if slot
                 .state
@@ -172,7 +178,7 @@ impl PadLedger {
             slot.state.store(FREE, Ordering::Release);
             return None;
         }
-        None
+        Some(0)
     }
 
     /// Finish a forwarded press. True requests an immediate synthetic release.
@@ -226,17 +232,9 @@ impl PadLedger {
         }
     }
 
-    /// Claim the oldest matching press, or consume an unmatched release.
-    pub(crate) fn release(
-        &self,
-        pad: usize,
-        input: usize,
-        source: i32,
-        forward_unmatched: bool,
-    ) -> Flow {
-        let Some(slots) = self.slots.get(pad) else {
-            return Flow::Consume;
-        };
+    /// Claim the oldest matching press. With no owner, use the current input policy.
+    pub(crate) fn release(&self, pad: usize, input: usize, source: i32) -> Option<Flow> {
+        let slots = self.slots.get(pad)?;
         // Keep new presses out while releases claim existing owners. An epoch
         // catches a press that began before this gate and publishes later.
         self.releases[pad].fetch_add(1, Ordering::SeqCst);
@@ -278,38 +276,37 @@ impl PadLedger {
                     .compare_exchange(state, next, Ordering::AcqRel, Ordering::Acquire)
                     .is_ok()
                 {
-                    return if phase == FORWARDED {
+                    return Some(if phase == FORWARDED {
                         Flow::Forward
                     } else {
                         Flow::Consume
-                    };
+                    });
                 }
             }
         }
-        // An unmatched release may overlap a press before its metadata is
-        // published. Cancel any such press on this pad rather than forward an
-        // unmatched edge. This can reject a concurrent new press.
+        // A release can arrive while a press is publishing its metadata.
+        // Consume that release along with the press it cancels.
+        let mut cancelled = false;
         for slot in slots {
             let state = slot.state.load(Ordering::Acquire);
             if matches!(state & STAGE_MASK, WRITING | WRITING_FORWARDED) {
-                let _ = slot.state.compare_exchange(
-                    state,
-                    restage(state, EARLY_RELEASE),
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                );
+                cancelled |= slot
+                    .state
+                    .compare_exchange(
+                        state,
+                        restage(state, EARLY_RELEASE),
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    )
+                    .is_ok();
             }
         }
-        if forward_unmatched {
-            Flow::Forward
-        } else {
-            Flow::Consume
-        }
+        cancelled.then_some(Flow::Consume)
     }
 
     /// Claim one forwarded press for a synthetic release when closing a mode.
     pub(crate) fn take_forwarded(&self) -> Option<ForcedRelease> {
-        for (pad, slots) in self.slots.iter().enumerate() {
+        for (key, slots) in self.slots.iter().enumerate() {
             for (index, slot) in slots.iter().enumerate() {
                 let state = slot.state.load(Ordering::Acquire);
                 if state & STAGE_MASK != FORWARDED {
@@ -327,9 +324,10 @@ impl PadLedger {
                     .is_ok()
                 {
                     return Some(ForcedRelease {
-                        pad: i32::try_from(pad).ok()?,
+                        pad: slot.native_pad.load(Ordering::Relaxed),
                         input: slot.input.load(Ordering::Relaxed),
                         source,
+                        key,
                         index,
                         state: restage(state, FORCING),
                     });
@@ -341,12 +339,7 @@ impl PadLedger {
 
     /// Complete a synthetic note-off, retaining ownership of the physical up.
     pub(crate) fn finish_forced(&self, claim: &ForcedRelease) {
-        let Ok(pad) = usize::try_from(claim.pad) else {
-            return;
-        };
-        let Some(slot) = self.slots.get(pad).and_then(|slots| slots.get(claim.index)) else {
-            return;
-        };
+        let slot = &self.slots[claim.key][claim.index];
         if slot
             .state
             .compare_exchange(
@@ -370,15 +363,37 @@ impl PadLedger {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mpc_sample_sdk::PadAction;
+
+    fn reserve(
+        ledger: &PadLedger,
+        pad: usize,
+        input: usize,
+        source: i32,
+        forwarded: bool,
+    ) -> Option<u64> {
+        ledger.press(
+            pad,
+            PadEvent {
+                action: PadAction::Press,
+                input,
+                source,
+                pad: i32::try_from(pad).unwrap(),
+                properties: 0,
+                velocity: 1.0,
+            },
+            forwarded,
+        )
+    }
 
     fn press(ledger: &PadLedger, pad: usize, input: usize, source: i32, forwarded: bool) -> bool {
-        let Some(token) = ledger.press(pad, input, source, forwarded) else {
+        let Some(token) = reserve(ledger, pad, input, source, forwarded) else {
             return false;
         };
         if token != 0 {
             assert!(!ledger.finish_press(pad, token, true));
         }
-        true
+        !forwarded || token != 0
     }
 
     #[test]
@@ -386,9 +401,9 @@ mod tests {
         let ledger = PadLedger::new();
         assert!(press(&ledger, 3, 10, 1, true));
         assert!(press(&ledger, 3, 20, 1, false));
-        assert_eq!(ledger.release(3, 20, 1, false), Flow::Consume);
-        assert_eq!(ledger.release(3, 10, 1, false), Flow::Forward);
-        assert_eq!(ledger.release(3, 10, 1, false), Flow::Consume);
+        assert_eq!(ledger.release(3, 20, 1), Some(Flow::Consume));
+        assert_eq!(ledger.release(3, 10, 1), Some(Flow::Forward));
+        assert_eq!(ledger.release(3, 10, 1), None);
     }
 
     #[test]
@@ -397,8 +412,8 @@ mod tests {
         for _ in 0..PER_PAD {
             assert!(press(&ledger, 2, 10, 5, true), "press slot available");
             assert_eq!(
-                ledger.release(2, 11, 5, false),
-                Flow::Forward,
+                ledger.release(2, 11, 5),
+                Some(Flow::Forward),
                 "the release must pair even when its input id changed"
             );
         }
@@ -413,8 +428,8 @@ mod tests {
         let ledger = PadLedger::new();
         assert!(press(&ledger, 4, 9, 0, true));
         // The firmware reports the note-off with source 1 after a source 0 press.
-        assert_eq!(ledger.release(4, 9, 1, false), Flow::Forward);
-        assert_eq!(ledger.release(4, 9, 1, false), Flow::Consume);
+        assert_eq!(ledger.release(4, 9, 1), Some(Flow::Forward));
+        assert_eq!(ledger.release(4, 9, 1), None);
     }
 
     #[test]
@@ -422,8 +437,8 @@ mod tests {
         let ledger = PadLedger::new();
         assert!(press(&ledger, 4, 9, 0, true));
         assert!(press(&ledger, 4, 9, 5, true));
-        assert_eq!(ledger.release(4, 9, 5, false), Flow::Forward);
-        assert_eq!(ledger.release(4, 9, 1, false), Flow::Forward);
+        assert_eq!(ledger.release(4, 9, 5), Some(Flow::Forward));
+        assert_eq!(ledger.release(4, 9, 1), Some(Flow::Forward));
     }
 
     #[test]
@@ -431,10 +446,10 @@ mod tests {
         let ledger = PadLedger::new();
         assert!(press(&ledger, 0, 1, 7, true));
         assert!(press(&ledger, 0, 1, 7, false));
-        assert_eq!(ledger.release(0, 1, 7, false), Flow::Forward);
+        assert_eq!(ledger.release(0, 1, 7), Some(Flow::Forward));
         assert!(press(&ledger, 0, 1, 7, true));
-        assert_eq!(ledger.release(0, 1, 7, false), Flow::Consume);
-        assert_eq!(ledger.release(0, 1, 7, false), Flow::Forward);
+        assert_eq!(ledger.release(0, 1, 7), Some(Flow::Consume));
+        assert_eq!(ledger.release(0, 1, 7), Some(Flow::Forward));
     }
 
     #[test]
@@ -443,34 +458,34 @@ mod tests {
         assert!(press(&ledger, 2, 4, 5, true));
         let slot = &ledger.slots[2][0];
         let stale = slot.state.load(Ordering::Acquire);
-        assert_eq!(ledger.release(2, 4, 5, false), Flow::Forward);
+        assert_eq!(ledger.release(2, 4, 5), Some(Flow::Forward));
         assert!(press(&ledger, 2, 4, 5, true));
         assert!(
             slot.state
                 .compare_exchange(stale, FREE, Ordering::AcqRel, Ordering::Acquire)
                 .is_err()
         );
-        assert_eq!(ledger.release(2, 4, 5, false), Flow::Forward);
+        assert_eq!(ledger.release(2, 4, 5), Some(Flow::Forward));
     }
 
     #[test]
-    fn exhausted_sequence_rejects_new_presses_instead_of_reusing_a_tag() {
+    fn exhausted_sequence_leaves_new_presses_untracked() {
         let ledger = PadLedger::new();
         ledger.next.store(u64::MAX >> 8, Ordering::Relaxed);
-        assert!(!press(&ledger, 2, 4, 5, true));
+        assert_eq!(reserve(&ledger, 2, 4, 5, true), Some(0));
     }
 
     #[test]
-    fn capacity_rejects_new_presses_without_losing_existing_releases() {
+    fn capacity_leaves_new_presses_untracked_without_losing_existing_releases() {
         let ledger = PadLedger::new();
         for input in 0..PER_PAD {
             assert!(press(&ledger, 2, input, 5, true));
         }
-        assert!(!press(&ledger, 2, 99, 5, true));
+        assert_eq!(reserve(&ledger, 2, 99, 5, true), Some(0));
         for input in 0..PER_PAD {
-            assert_eq!(ledger.release(2, input, 5, false), Flow::Forward);
+            assert_eq!(ledger.release(2, input, 5), Some(Flow::Forward));
         }
-        assert_eq!(ledger.release(2, 99, 5, false), Flow::Consume);
+        assert_eq!(ledger.release(2, 99, 5), None);
     }
 
     #[test]
@@ -480,26 +495,26 @@ mod tests {
         let claim = ledger.take_forwarded().expect("forwarded press");
         assert_eq!(claim.input, 77);
         assert_eq!(claim.source, -4);
-        assert_eq!(ledger.release(5, 77, -4, false), Flow::Consume);
+        assert_eq!(ledger.release(5, 77, -4), Some(Flow::Consume));
         ledger.finish_forced(&claim);
         assert!(ledger.take_forwarded().is_none());
         assert!(press(&ledger, 5, 77, -4, true));
-        assert_eq!(ledger.release(5, 77, -4, false), Flow::Forward);
+        assert_eq!(ledger.release(5, 77, -4), Some(Flow::Forward));
     }
 
     #[test]
     fn release_before_native_press_returns_gets_a_synthetic_release() {
         let ledger = PadLedger::new();
-        let token = ledger.press(1, 2, 3, true).expect("press accepted");
-        assert_eq!(ledger.release(1, 2, 3, false), Flow::Consume);
+        let token = reserve(&ledger, 1, 2, 3, true).expect("press accepted");
+        assert_eq!(ledger.release(1, 2, 3), Some(Flow::Consume));
         assert!(ledger.finish_press(1, token, true));
-        assert_eq!(ledger.release(1, 2, 3, false), Flow::Consume);
+        assert_eq!(ledger.release(1, 2, 3), None);
     }
 
     #[test]
     fn closing_during_native_press_releases_after_forwarding() {
         let ledger = PadLedger::new();
-        let token = ledger.press(1, 2, 3, true).expect("press accepted");
+        let token = reserve(&ledger, 1, 2, 3, true).expect("press accepted");
         ledger.cancel_forwarding();
         assert!(ledger.finish_press(1, token, true));
     }
@@ -522,7 +537,7 @@ mod tests {
         let ledger = PadLedger::new();
         let slot = &ledger.slots[1][0];
         slot.state.store(tagged(42, WRITING), Ordering::Release);
-        assert_eq!(ledger.release(1, 123, 42, false), Flow::Consume);
+        assert_eq!(ledger.release(1, 123, 42), Some(Flow::Consume));
         assert_eq!(
             slot.state.load(Ordering::Acquire),
             tagged(42, EARLY_RELEASE)
