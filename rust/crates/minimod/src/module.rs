@@ -51,12 +51,6 @@ impl Mod for Minimod {
                 crate::backend::bass::preview_set_params(knobs[0], knobs[1], knobs[2]);
                 crate::ui::minimod_repaint_screen();
             }
-            Some(crate::input::EncoderAction::Microtonal(direction)) => {
-                if let Some(text) = crate::ui::set_microtonal(direction > 0) {
-                    crate::paint::show_toast(text);
-                    crate::ui::minimod_repaint_screen();
-                }
-            }
             None => {}
         }
         decision.flow
