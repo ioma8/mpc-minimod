@@ -11,7 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import audit, exact, firmware, master, model, render, separate, xpj
+from . import audit, exact, firmware, master, model, render, separate, updater, xpj
 from .wav import read_pcm24_ints, read_wav, write_pcm24
 
 
@@ -72,15 +72,39 @@ def cmd_info(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_gui(_args: argparse.Namespace) -> int:
+    try:
+        from .gui import main as launch
+    except ImportError as exc:
+        raise SystemExit("the desktop GUI requires Python with Tk support") from exc
+    return launch()
+
+
+def cmd_runtime_kit(args: argparse.Namespace) -> int:
+    try:
+        updater.create_kit(args.runtime, args.out)
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise SystemExit(f"firmware boot kit: {exc}") from exc
+    print(args.out)
+    return 0
+
+
 def cmd_convert(args: argparse.Namespace) -> int:
-    if getattr(args, "lab", None):
+    runtime = getattr(args, "firmware_runtime", None)
+    lab = getattr(args, "lab", None)
+    updater_path = getattr(args, "firmware_updater", None)
+    if runtime or lab or updater_path:
         model_options = (args.reference, args.exact, args.calibrate, args.refine,
                          args.no_master, args.fidelity, args.latency != 91)
         if any(model_options):
-            raise SystemExit("--lab renders and verifies through firmware without model options")
+            raise SystemExit("firmware rendering handles export and verification without model options")
         try:
-            report = firmware.convert(args.project, args.out, args.lab, _slug, args.startup_wait)
-        except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
+            report = firmware.convert(
+                args.project, args.out, updater_path or runtime or lab, _slug, args.startup_wait,
+                headless=runtime is not None,
+                from_updater=updater_path is not None,
+            )
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
             raise SystemExit(f"firmware render: {exc}") from exc
         print(json.dumps(report, indent=2))
         return 0
@@ -320,10 +344,30 @@ def main(argv: list[str] | None = None) -> int:
     p_info.add_argument("project", type=Path)
     p_info.set_defaults(func=cmd_info)
 
+    sub.add_parser("gui", help="open the desktop stem converter").set_defaults(func=cmd_gui)
+
+    p_kit = sub.add_parser("runtime-kit", help="save a reusable boot kit from a prepared runtime")
+    p_kit.add_argument(
+        "runtime", nargs="?", type=Path, default=updater.DEFAULT_CACHE / updater.CACHE_NAME,
+        help="prepared runtime directory (default: the cached 1.4.0.8 runtime)",
+    )
+    p_kit.add_argument("--out", type=Path, default=updater.DEFAULT_KIT,
+                       help="boot kit directory (default: out-firmware-kit)")
+    p_kit.set_defaults(func=cmd_runtime_kit)
+
     p_conv = sub.add_parser("convert", help="render per-pad stems")
     p_conv.add_argument("project", type=Path)
     p_conv.add_argument("--out", required=True, type=Path)
-    p_conv.add_argument("--lab", type=Path, help="stock 1.4.0.8 virtual-mpc-sample checkout")
+    firmware_mode = p_conv.add_mutually_exclusive_group()
+    firmware_mode.add_argument("--lab", type=Path, help="connect to a running stock 1.4.0.8 lab")
+    firmware_mode.add_argument(
+        "--firmware-runtime", type=Path, metavar="DIR",
+        help="boot a disposable headless VM from prepared stock 1.4.0.8 runtime files",
+    )
+    firmware_mode.add_argument(
+        "--firmware-updater", type=Path, metavar="APP_OR_ZIP",
+        help="prepare and cache a stock 1.4.0.8 runtime from the macOS updater",
+    )
     p_conv.add_argument("--startup-wait", type=float, default=5.0,
                         help="seconds to wait for each firmware project load (default: 5)")
     p_conv.add_argument("--reference", type=Path, help="device mixdown for trimming/validation")

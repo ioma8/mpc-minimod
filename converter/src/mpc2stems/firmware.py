@@ -13,13 +13,13 @@ import tempfile
 import time
 import urllib.request
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 import numpy as np
 import soundfile as sf
 
-from . import model, xpj
+from . import model, updater, vm, xpj
 from .wav import PCM24_SCALE, WAVE_FORMAT_IEEE_FLOAT, WAVE_FORMAT_PCM, read_wav
 
 FIRMWARE_SHA256 = "473fb7260e597e61cc55d9d30595eb9d9aa1304ff1b88960e633ad19457dc91a"
@@ -103,24 +103,39 @@ def finish_mix(stems: Path, mix: Path, summed: np.ndarray) -> dict:
 
 
 class Lab:
-    def __init__(self, path: Path, startup_wait: float):
+    def __init__(self, path: Path, startup_wait: float, env: dict[str, str] | None = None):
         self.path = path.resolve()
+        self.env = env
         if not math.isfinite(startup_wait) or startup_wait < 0:
             raise ValueError("--startup-wait must be a nonnegative number")
         self.startup_wait = startup_wait
         if not (self.path / "lab.py").is_file() or not (self.path / "share").is_dir():
             raise ValueError("--lab must point to a built virtual-mpc-sample checkout")
-        port = 8765 + int(os.environ.get("MPCLAB_PORT_OFFSET", "0"))
+        port = 8765 + int((env if env is not None else os.environ).get("MPCLAB_PORT_OFFSET", "0"))
         self.panel = f"http://127.0.0.1:{port}/control"
 
     def ssh(self, command: str, *, timeout: float = 120) -> str:
         result = subprocess.run(
             [sys.executable, str(self.path / "lab.py"), "ssh", command],
-            cwd=self.path, capture_output=True, text=True, timeout=timeout,
+            cwd=self.path, env=self.env, capture_output=True, text=True, timeout=timeout,
         )
         if result.returncode:
             raise RuntimeError(result.stderr.strip() or f"lab SSH failed: {command}")
         return result.stdout.strip()
+
+    def wait_ready(self) -> None:
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline:
+            try:
+                self.ssh(
+                    "mountpoint -q /lab && systemctl is-active --quiet ac50 "
+                    "&& mkdir -p /data/TempProjects",
+                    timeout=5,
+                )
+                return
+            except (RuntimeError, subprocess.TimeoutExpired):
+                time.sleep(1)
+        raise RuntimeError("the headless firmware guest did not become ready in 120 seconds")
 
     def control(self, name: str, action: str) -> None:
         payload = {"name": name, "action": action}
@@ -219,7 +234,8 @@ class Lab:
 
 def convert(
     project_path: Path, out: Path, lab_path: Path,
-    slug: Callable[[str], str], startup_wait: float,
+    slug: Callable[[str], str], startup_wait: float, *, headless: bool = False,
+    from_updater: bool = False,
 ) -> dict:
     project = model.load(project_path)
     labels = song_pads(project)
@@ -232,7 +248,21 @@ def convert(
     if out.exists():
         raise ValueError("choose a new output directory for the firmware render")
     out.parent.mkdir(parents=True, exist_ok=True)
-    lab = Lab(lab_path, startup_wait)
+    if from_updater:
+        lab_path = updater.prepare(lab_path)
+        headless = True
+    runtime = vm.boot(lab_path) if headless else nullcontext((lab_path, None))
+    with runtime as (path, env):
+        lab = Lab(path, startup_wait, env)
+        if headless:
+            lab.wait_ready()
+        return _render_project(project_path, project, labels, out, lab, slug)
+
+
+def _render_project(
+    project_path: Path, project: model.Project, labels: dict[int, str],
+    out: Path, lab: Lab, slug: Callable[[str], str],
+) -> dict:
     with (
         tempfile.TemporaryDirectory(prefix="mpc2stems-", dir=lab.path / "share") as share_dir,
         tempfile.TemporaryDirectory(prefix=".mpc2stems-", dir=out.parent) as stage_dir,

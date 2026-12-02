@@ -35,6 +35,59 @@ in that function and the success flag at `0x1ad8660`, which selects the
 base to these ELF addresses when decompiling. The exports use the stock
 firmware binary and its own DSP. The converter does not need a MiniMod build.
 
+### Updater and cache
+
+The updater supplies the stock boot, recovery, and root filesystem
+partitions. A local boot kit supplies the QEMU kernel, guest setup, and
+an eMMC template with the stock partitions cleared. The converter checks
+the updater image and partition SHA-256 values, assembles the base disk
+with `qemu-img`, and atomically publishes the cached runtime. This runs
+without Docker, Git, or a network fetch.
+
+```bash
+# Create the default kit from the existing converter cache.
+uv run mpc2stems runtime-kit
+
+# Or use an existing prepared 1.4.0.8 runtime explicitly.
+uv run mpc2stems runtime-kit /path/to/clean/runtime --out out-firmware-kit
+
+# The default kit is used automatically on a cache miss.
+uv run mpc2stems convert project.xpj --firmware-updater "/path/to/Updater.zip" --out out-stems
+```
+
+A fresh machine needs the kit or an existing runtime cache. Keep the
+kit local or transfer it privately since it includes the guest SSH
+identity. Generate it from a clean converter runtime so the disk
+template carries the empty content filesystem.
+
+### Headless runtime layout
+
+`--firmware-runtime DIR` uses the launcher and prepared stock 1.4.0.8
+boot files. A separate runtime directory only needs these files with their
+relative paths preserved.
+
+```text
+lab.py
+panel/server.py
+panel/controls.json
+out/kernel/Image
+out/initramfs.cpio.gz
+out/emmc.base.qcow2
+out/lab-layer.ext4
+out/fw/cmdline.txt
+out/keys/id_ed25519
+```
+
+Keep these files from the same prepared runtime. The SSH identity matches
+the guest layer. Use a self-contained base disk or retain any backing files
+it references. The converter creates the working disks and share in a
+temporary directory. The firmware app's SHA-256 is checked before exporting.
+
+Firmware images and the runtime's SSH identity stay local. Extracting only DSP
+routines would also require recreating their project loader, sequencer,
+plug-in graph and runtime state. Booting the prepared images runs those
+components together through the same export path.
+
 ## Offline model
 
 ```bash

@@ -2996,3 +2996,53 @@ r2 -N -q -c 'pd 24 @ 0x1ad8660; pd 16 @ 0x1d0d880' "$bin"
 
 The [converter quick start](../README.md#render-with-stock-firmware-14)
 reproduces the runtime export and verifies the files written by the converter.
+
+### Disposable QEMU validation
+
+The managed `--firmware-runtime` render booted from the prepared 1.4.0.8
+base disk on macOS with HVF. The running lab was active on its usual ports
+throughout. All 14 WAVs matched the earlier lab render sample for sample,
+including the 12 pad files, the interaction file, and the full firmware
+export. The stem sum differed from the firmware export by 0 LSB over
+2,573,832 PCM samples. The disposable QEMU process exited and its workspace
+was removed. An exception raised just after VM startup exercised the same
+cleanup path.
+
+### Stock updater and cache validation
+
+The tested macOS updater ZIP contains a 242,687,968-byte
+`Contents/Resources/Update.img` with SHA-256
+`c9a3adeb23e247e702b11974e982b82f3e95cc9e33f3e176bdf6411939a3d280`.
+The pinned builder verified all three extracted partition hashes. The cold
+build and render matched all 14 WAVs from the earlier lab render sample for
+sample. A second lookup of the actual ZIP used the cached runtime with all
+subprocess calls disabled during cache preparation. A regression test also
+checks that the equivalent extracted `.app` resolves to the same cache entry.
+
+### Rebuilding from a local boot kit
+
+The kit retains the QEMU boot support and a sparse eMMC template. The
+template's boot, recovery, root filesystem and user-data regions were
+checked with `qemu-img map` for blank data. The converter reads the stock
+updater, verifies each decoded partition hash and writes the partitions
+into their original eMMC slots, including the complete root filesystem
+and verity data.
+
+The cold-cache test used a directory containing only `qemu-img`,
+`qemu-system-aarch64` and `ssh` on `PATH`. The user-provided ZIP and the
+local boot kit were the inputs. A warm lookup of the rebuilt runtime
+succeeded with the kit unavailable and subprocess calls disabled.
+
+All 14 WAVs from the rebuilt runtime matched the original lab render
+sample for sample. The 13 stems summed to the stock mix with 0 LSB
+maximum error across 2,573,832 PCM samples.
+
+### Desktop render validation
+
+The macOS Tk window continued to process timer events while rendering the
+fixture from the updater ZIP. The window reported completion and enabled
+the stems-folder action. All 12 pad WAVs matched the earlier native render
+sample for sample. The full stock mix differed from the earlier run between
+roughly 2.6 and 5.6 seconds. The GUI-produced stems, including the interaction
+stem, matched this run's full firmware export at 0 LSB over 2,573,832 PCM
+samples. An invalid updater produced an error and re-enabled the form.
