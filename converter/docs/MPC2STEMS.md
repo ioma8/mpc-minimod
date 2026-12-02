@@ -4,6 +4,39 @@ A separate tool that lives in this repo: it converts an Akai MPC Sample project
 (`.xpj` + `[ProjectData]`) into per-pad DAW stems that sum back to the device's
 Song export. It ships with the MiniMod repo but is independent of the mod.
 
+## Stock 1.4 rendering
+
+Use [the converter README](../README.md#render-with-stock-firmware-14) to
+start a render. The lab runs the firmware Song exporter from SHIFT+PAD 12,
+then Export → Mixdown → Do It. It writes PCM24 stereo at 44.1 kHz to the
+internal Export directory. The converter temporarily mounts scratch
+directories for the lab project and export, then restores the previous lab
+project and export directory.
+
+Each pad render keeps the song, events, sample layers, pad inserts and routing.
+Other pad faders are at zero. Shared track, submix and output inserts are
+bypassed during the pad passes and enabled as saved in the full export.
+The all-muted control must return aligned silence. A length mismatch or
+non-silent control aborts the render.
+
+Shared processing can depend on the sum of all pads. The converter writes the
+difference between the full firmware export and the sum of its pad renders to
+`mix-interaction.wav`, when needed. The correction uses 32- or 64-bit float
+WAV to preserve exact sample values, including values above unity. The pad
+WAVs contain the firmware's isolated renders. The parity check covers the
+sum with the correction included and compares it against the full export
+from the same run. Use a DAW that supports the correction WAV's float depth
+without per-track clipping or conversion.
+
+In the 1.4.0.8 ELF, radare2 ties the `Export Song to audio mixdown or new
+sequence?` prompt to `0x1d0d880`. Headless Ghidra confirms the Mixdown choice
+in that function and the success flag at `0x1ad8660`, which selects the
+`Song Exported` message. Ghidra loads this image at `0x100000`, so add that
+base to these ELF addresses when decompiling. The exports use the stock
+firmware binary and its own DSP. The converter does not need a MiniMod build.
+
+## Offline model
+
 ```bash
 uv run mpc2stems info      project1/bapap1.xpj
 uv run mpc2stems validate  project1/bapap1.xpj project1-mixdown/Song1.wav
@@ -20,7 +53,7 @@ quiet (FINDINGS §78); the flag exists so the choice is explicit.
 
 `convert` writes `out/stems/*.wav` (one stereo 24 bit stem per pad),
 `out/mix-from-stems.wav` and `out/report.json`. With `--exact`,
-`out/mix-from-stems.wav` is **byte-identical** to the device mixdown.
+`out/mix-from-stems.wav` has the same PCM samples as the supplied reference.
 
 ## What is modelled
 

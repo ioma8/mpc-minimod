@@ -5,12 +5,13 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
 import numpy as np
 
-from . import audit, exact, master, model, render, separate, xpj
+from . import audit, exact, firmware, master, model, render, separate, xpj
 from .wav import read_pcm24_ints, read_wav, write_pcm24
 
 
@@ -72,6 +73,17 @@ def cmd_info(args: argparse.Namespace) -> int:
 
 
 def cmd_convert(args: argparse.Namespace) -> int:
+    if getattr(args, "lab", None):
+        model_options = (args.reference, args.exact, args.calibrate, args.refine,
+                         args.no_master, args.fidelity, args.latency != 91)
+        if any(model_options):
+            raise SystemExit("--lab renders and verifies through firmware without model options")
+        try:
+            report = firmware.convert(args.project, args.out, args.lab, _slug, args.startup_wait)
+        except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
+            raise SystemExit(f"firmware render: {exc}") from exc
+        print(json.dumps(report, indent=2))
+        return 0
     proj = model.load(args.project)
     for warning in audit.unmodelled_features(proj):
         print(f"warning: {warning} (not modelled by this renderer)", file=sys.stderr)
@@ -279,14 +291,19 @@ def cmd_verify(args: argparse.Namespace) -> int:
     files = sorted(stems_dir.glob("*.wav"))
     if not files:
         raise SystemExit(f"no .wav files in {stems_dir}")
-    reference = read_pcm24_ints(args.reference)
-    total = np.zeros_like(reference, dtype=np.int64)
-    for path in files:
-        ints = read_pcm24_ints(path)
-        n = min(len(ints), len(reference))
-        total[:n] += ints[:n]
+    try:
+        reference = firmware.pcm_units(Path(args.reference), native=True)
+        total = np.zeros_like(reference)
+        for path in files:
+            samples = firmware.pcm_units(path)
+            if samples.shape != reference.shape:
+                raise ValueError(f"{path}: stem length differs from the reference")
+            total += samples
+    except (OSError, ValueError) as exc:
+        print(f"verify: {exc}", file=sys.stderr)
+        return 1
     ok = bool(np.array_equal(total, reference))
-    diff = total - reference.astype(np.int64)
+    diff = total - reference
     print(f"stems        : {len(files)} files in {stems_dir}")
     print(f"frames       : {len(reference)}")
     print(f"sum == mix   : {ok}")
@@ -306,6 +323,9 @@ def main(argv: list[str] | None = None) -> int:
     p_conv = sub.add_parser("convert", help="render per-pad stems")
     p_conv.add_argument("project", type=Path)
     p_conv.add_argument("--out", required=True, type=Path)
+    p_conv.add_argument("--lab", type=Path, help="stock 1.4.0.8 virtual-mpc-sample checkout")
+    p_conv.add_argument("--startup-wait", type=float, default=5.0,
+                        help="seconds to wait for each firmware project load (default: 5)")
     p_conv.add_argument("--reference", type=Path, help="device mixdown for trimming/validation")
     p_conv.add_argument("--latency", type=int, default=91)
     p_conv.add_argument("--no-master", action="store_true", help="skip the master compressor")

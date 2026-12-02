@@ -2893,3 +2893,106 @@ exact `cutoff -> f` and `resonance -> qd` curves are still approximations. The t
 and the recurrence are exact.
 
 39 tests pass, including `test_svf_matches_the_device_topology`.
+
+---
+
+## 86. Stock 1.4 Song export as the project renderer
+
+### Firmware entry and output
+
+The tested image was the stripped AArch64 PIE at `/usr/bin/MPC Sample` in the
+virtual lab. It reports 1.4.0, with build 1.4.0.8 and SHA-256
+`473fb7260e597e61cc55d9d30595eb9d9aa1304ff1b88960e633ad19457dc91a`.
+The addresses below are ELF virtual addresses. Ghidra adds `0x100000` for this
+image.
+
+| ELF address | Finding |
+| --- | --- |
+| `0x1d0d880` | Song export choice dialog. The cross-reference at `0x1d0d8f0` loads its prompt. The choices are Cancel, Mixdown and Sequence. |
+| `0x1ad8870` | Song export behavior. It selects the Song arrangement, builds mixdown properties, checks space, and submits a render at `0x21ac950` with a completion callback at `0x1ad80d0`. |
+| `0x2430550` | The preflight call takes a stereo PCM24 byte estimate. The caller converts the arrangement's pulse count through BPM and 960 PPQ and multiplies the resulting frames by six. |
+| `0x1ad8660` | Status method. At `0x1ad8690`, bit 0 of `w1` selects the failure branch when clear. The success branch references `Song Exported` at `0x4b57f48`. |
+| `0x16de280` | Separate dialog path referencing `Explode Drum Pads as Stems` twice. Its presence establishes a distinct firmware path. The lab invocation in this section exercises Song Mixdown. |
+
+On the stock panel, hold SHIFT and tap PAD 12 to enter Song, then press
+SCREEN 1 (Export), SCREEN 2 (Mixdown), and SCREEN 3 (Do It). The untouched
+name and destination write
+`/data/UserContent/Samples/User/Export/Song.wav`.
+The modal confirms completion. Immediately pressing SCREEN 3 again can insert
+another sequence after the modal closes and change the export length. Each
+batch pass starts a fresh app instance with its own staged project and empty
+export slot.
+
+The exporter rejected a bind destination under `/run` as insufficient space.
+The same song exported to an ext4 scratch directory under `/data`. The lab's
+`mountpoint -q` returned false for a same-filesystem bind mount that was
+visible in `/proc/self/mountinfo`. The converter uses mountinfo to identify
+its mounts and detaches them before deleting their backing directories.
+
+### Isolation and reconstruction
+
+All the fixture exports contained 1,286,916 stereo frames at 44.1 kHz.
+Two independent complete converter runs, each using fresh firmware
+processes, matched sample for sample for the full mix and for every pad.
+Zeroing all pad faders with shared inserts bypassed produced exactly zero
+for all 2,573,832 PCM samples. After the final run, the guest had no conversion
+mounts or scratch directory and the original lab project was visible again.
+
+The converter keeps all layer and event data in each pass and zeros the
+other pad faders. This preserves the inputs to the engine's mute-group,
+polyphony and timing logic. It bypasses shared inserts during isolated renders
+and keeps the original insert state in the full render. The firmware runs
+the pad filters, envelopes, warp, and playback. The original source project
+and companion sample folder are read as input and copied for the lab.
+
+On `project1/bapap1.xpj`, the 12 isolated exports have the following
+measured differences before adding the mix-interaction stem. RMS is scaled
+so that 1.0 is digital full scale.
+
+| Reference | RMS difference | Peak absolute difference |
+| --- | ---: | ---: |
+| 1.4 full song export with shared inserts bypassed | 0.096703 | 1.275373 |
+| 1.4 full song export with the saved shared inserts | 0.394306 | 2.715333 |
+
+The dry comparison still contains PCM saturation. The isolated kick and bass
+reached the PCM rails on 79,392 and 6,684 channel samples respectively.
+The full project contains the Color Compressor, and the shared processing
+and saturation make its output non-additive. The native pad files retain
+their exported samples. The separate interaction stem is computed as
+`full export − sum(isolated exports)` in signed PCM24 units. The fixture
+requires a float file that can store corrections above unity. The recombined
+13 WAV files match the full 1.4 export on all 2,573,832 samples at 0 LSB
+maximum error. Changing one stored correction sample by one LSB caused
+exactly one mismatch on the fixture. The test suite exercises the same check
+with a short synthetic export.
+
+These measurements establish parity with the stock 1.4 lab export using
+the interaction stem. The repository's historical `Song1.wav` differs
+from a fresh 1.4 firmware render even though it has the same frame count.
+The correction is tied to the same-run full export. Per-pad comparisons on
+physical 1.4 hardware and repeatability for projects with randomized events
+were outside this verification.
+
+### Reproduce
+
+From the repository root, copy the stock binary to a scratch location and use
+the existing headless scripts. Use `-process firmware.elf -noanalysis` on
+later runs with the same Ghidra project.
+
+```bash
+bin=/tmp/mpc-stems-re/firmware.elf
+mkdir -p /tmp/mpc-stems-re/gh
+(cd ../virtual-mpc-sample && python3 lab.py ssh 'cat "/usr/bin/MPC Sample"') > "$bin"
+shasum -a 256 "$bin"
+r2 -N -q -c 'pd 24 @ 0x1ad8660; pd 16 @ 0x1d0d880' "$bin"
+"$HOME/Applications/ghidra_12.2_PUBLIC/support/analyzeHeadless" \
+  /tmp/mpc-stems-re/gh mpc14 -import "$bin" -noanalysis \
+  -scriptPath "$PWD/tools/ghidra/hpss" -postScript ProgramInfo.java
+"$HOME/Applications/ghidra_12.2_PUBLIC/support/analyzeHeadless" \
+  /tmp/mpc-stems-re/gh mpc14 -process firmware.elf -noanalysis \
+  -scriptPath "$PWD/tools/ghidra/hpss" -postScript ResearchDecompile.java \
+  0x1e0d880 0x1bd8870 0x1bd8660 0x22ac950 0x2530550 0x17de280
+```
+
+The [converter quick start](../README.md#render-with-stock-firmware-14)
+reproduces the runtime export and verifies the files written by the converter.

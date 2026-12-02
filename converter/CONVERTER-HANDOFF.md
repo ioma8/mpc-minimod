@@ -4,8 +4,8 @@ State of `mpc2stems` — an offline converter that turns an Akai MPC Sample proj
 (`.xpj` + its sample folder) into per-pad WAV stems, matching the device's own
 mixdown as closely as an offline model can.
 
-Last updated: 2026-11-02. This is the canonical current-state document; the
-evidence behind every claim is in [`docs/FINDINGS.md`](docs/FINDINGS.md) and the
+This describes the November 2026 offline model. For the stock 1.4 firmware
+renderer, see the [converter README](README.md). Offline evidence is in [`docs/FINDINGS.md`](docs/FINDINGS.md) and the
 rejected alternatives are in [`HYPOTHESES.csv`](../HYPOTHESES.csv).
 
 ---
