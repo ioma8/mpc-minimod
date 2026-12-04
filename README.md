@@ -43,6 +43,30 @@ Sample mod:
 **https://github.com/ioma8/mpc-sample-sdk** ·
 [hands-on guide](https://github.com/ioma8/mpc-sample-sdk/blob/main/docs/README.md).
 
+## Convert MPC projects to stems
+
+This repository also includes **mpc2stems**, a standalone desktop tool for
+turning an MPC Sample song into separate WAV files for its used pads. It renders
+with stock firmware 1.4.0.8, so the stems follow the device's Song export. It
+can also package the pad WAVs into a GarageBand project with one track per pad.
+The converter is separate from MiniMod and does not install anything on the MPC.
+
+From the converter directory, run:
+
+```sh
+cd converter
+uv run mpc2stems gui
+```
+
+Choose the stock MPC Sample 1.4.0.8 updater and an `.xpj` project, then render.
+When rendering finishes, create the GarageBand project from the same window.
+The output folder contains the per-pad WAVs, firmware mix and report. This
+workflow requires Python 3.12+, `uv`, QEMU and OpenSSH. GarageBand is needed to
+open or export the generated `.band` project.
+
+See the [converter guide](converter/README.md) for command-line usage, setup,
+output details and limitations.
+
 The SDK ships a ready-to-use **`build-mod.sh`**; minimod's `mod/build.sh` is a
 thin wrapper around it. For a host build, install `uv` and `zig` first. The optional dictation
 build downloads Moonshine Tiny English's quantized model (about 43 MB) and
