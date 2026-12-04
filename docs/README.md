@@ -1,9 +1,8 @@
 # Documentation
 
 Everything about the MPC Sample firmware 1.3.0.12 and the MiniMod, in one place.
-The converter (`mpc2stems`) is a separate product with its own docs in
-[`../converter/docs/`](../converter/docs/) and
-[`../converter/CONVERTER-HANDOFF.md`](../converter/CONVERTER-HANDOFF.md).
+The standalone [mpc2stems project](https://github.com/ioma8/mpc2stems) converts
+MPC Sample projects to stems and has its own documentation.
 
 ## Reading order
 

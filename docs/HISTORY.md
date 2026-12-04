@@ -333,9 +333,9 @@ constant, magic numbers, and `snprintf` truncation. The review is also where the
 Before the converter existed, the modding notes asked whether per-pad stems could
 be produced on-device: either `mute + re-render` (days of work, ~6 min per song)
 or a `single-pass tap` (weeks, <30 s). Neither was built. The problem moved to
-the offline converter (`converter/`), which renders stems from the project file
-and uses one-pad projects exported by the device as ground truth
-([`../converter/docs/DEVICE-PROBE.md`](../converter/docs/DEVICE-PROBE.md)).
+the offline [mpc2stems converter](https://github.com/ioma8/mpc2stems), which
+renders stems from the project file and uses one-pad projects exported by the
+device as ground truth.
 
 ---
 

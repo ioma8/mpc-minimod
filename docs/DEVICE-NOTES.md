@@ -232,7 +232,7 @@ not code.
 | Bluetooth controller | absent | `BluetoothTab` cannot be exercised; `bluetooth.service` stays inactive |
 | WiFi interface | absent | `WiFiTab` cannot be exercised; ConnMan has no WiFi technology |
 | touch digitizer | ignored by the app | Preferences cannot be opened in the emulator at all |
-| audio capture accuracy | loopback only | per-pad ground truth needs the app's own export (see converter docs) |
+| audio capture accuracy | loopback only | per-pad ground truth needs the app's own export (see [mpc2stems](https://github.com/ioma8/mpc2stems)) |
 | real-time audio | QEMU + bridge | timing-sensitive claims are measured, not assumed |
 
 Emulator results are recorded as emulator results. Only the 16-Levels pitch shift

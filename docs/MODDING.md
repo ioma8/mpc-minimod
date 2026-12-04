@@ -95,8 +95,8 @@ the script via `sh "<script>"`.
   mod starts.
 * `files[]` — extra files the manifest declares (empty here).
 * Paths are relative to the `autorun` folder.
-* The `{"value0": …}` wrapper is the same serialisation convention as the `.xpj`
-  project format (see [`../converter/docs/FORMAT.md`](../converter/docs/FORMAT.md) §2).
+* The `{"value0": …}` wrapper is also used by the MPC Sample `.xpj` project
+  format; see the [mpc2stems format notes](https://github.com/ioma8/mpc2stems/blob/main/docs/FORMAT.md#2-serialisation-conventions-fw).
 
 ### 2.3 `autorun.check` — the gate is solved
 

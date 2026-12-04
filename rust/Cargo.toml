@@ -7,11 +7,11 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.97"
 license = "MIT"
-repository = "https://github.com/jakubkolcar/sample-converter"
+repository = "https://github.com/ioma8/mpc-minimod"
 
 [workspace.dependencies]
 minimod-dsp = { path = "crates/dsp" }
-# Pin the 1.4-capable SDK and select the firmware table used by this converter.
+# Pin the SDK revision and firmware table used by the mod.
 mpc-sample-sdk = { git = "https://github.com/ioma8/mpc-sample-sdk", rev = "c29192f19531c297e7d78c756648b360329557e1", default-features = false }
 libc = "0.2"
 

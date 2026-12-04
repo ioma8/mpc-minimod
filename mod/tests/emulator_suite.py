@@ -4,7 +4,7 @@
 """Prepare isolated emulator projects, run every acceptance scenario, restore state.
 
 Run from the repository root with uv. The suite snapshots the active Temp-Project,
-uses converter/project1 as its populated fixture and derives an empty fixture, then
+uses the checked-in MPC Sample fixture to make populated and empty projects, then
 restores the original project and preload configuration even when a case fails.
 """
 import argparse
@@ -309,8 +309,8 @@ def run_suite():
     populated_host.mkdir()
     empty_host.mkdir()
 
-    source_project = ROOT / 'converter/project1/bapap1.xpj'
-    source_data = ROOT / 'converter/project1/bapap1_[ProjectData]'
+    source_project = ROOT / 'mod/tests/fixtures/mpc-sample-project1/bapap1.xpj'
+    source_data = ROOT / 'mod/tests/fixtures/mpc-sample-project1/bapap1_[ProjectData]'
     shutil.copy2(source_project, populated_host / 'Temp-Project.xpj')
     shutil.copytree(source_data, populated_host / 'Temp-Project_[ProjectData]')
     make_empty_project(populated_host / 'Temp-Project.xpj', empty_host / 'Temp-Project.xpj')

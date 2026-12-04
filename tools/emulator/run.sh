@@ -11,8 +11,8 @@
 set -eu
 
 HERE=$(cd "$(dirname "$0")" && pwd)
-CACHE=${MPC2STEMS_CACHE:-$HOME/Library/Caches/mpc2stems/emu}
-OUT=${MPC2STEMS_EMU_OUT:-$CACHE/out}
+CACHE=${MINIMOD_EMU_CACHE:-$HOME/Library/Caches/mpc-minimod/emu}
+OUT=${MINIMOD_EMU_OUT:-$CACHE/out}
 QEMU=${QEMU:-/opt/homebrew/bin/qemu-system-aarch64}
 
 # The panel is 320x240 (2.4" MIPI-DBI display, rotated). The app always draws a

@@ -241,12 +241,8 @@ technique and its rules are in [`MODDING.md`](MODDING.md).
 | `mod/tests/emulator_*.py` | drive the panel, then read the model/audio independently: exact slice boundaries, trim frames, output WAV, status strings, pid/`NRestarts` |
 | `rust/check.sh` | format, clippy (`-D warnings`, pedantic), a no-`unsafe` guard on the feature crate, rustdoc, the host unit tests and the golden fixtures that pin the DSP to the original C output, and the aarch64 release build |
 | `tools/hpss/hpss.py` | reference HPSS implementation and the tuning bed; `wavio`, `wavdiff`, `excerpt`, `mix`, `onsets`, `spectral_chop` are the helpers |
-| `tools/fit_*.py`, `probe_render.py` | converter-side fitting and render checks (see `converter/`) |
 | `tools/device/probe-tanf.c` | `LD_PRELOAD` interposer on `tanf`: the app builds every JUCE IIR coefficient as `tanf(pi·f/fs)`, so this logs the **actual cutoff in Hz** each pad gets — ground truth a mixdown cannot give |
 | `tools/device/probe_test.c` | host test for the probe's Hz conversion, dedup and log format |
-
-The converter has its own ground-truth route: generated one-pad projects
-exported by the device (`converter/docs/DEVICE-PROBE.md`).
 
 ## 5. Getting the firmware and the build
 

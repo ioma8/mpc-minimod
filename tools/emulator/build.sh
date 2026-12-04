@@ -11,9 +11,9 @@
 set -eu
 
 HERE=$(cd "$(dirname "$0")" && pwd)
-CACHE=${MPC2STEMS_CACHE:-$HOME/Library/Caches/mpc2stems/emu}
-OUT=${MPC2STEMS_EMU_OUT:-$CACHE/out}
-FIRMWARE=${MPC2STEMS_FIRMWARE:-"/Users/jakubkolcar/Downloads/MPC Sample 1.3.0 Updater.app/Contents/Resources/Update.img"}
+CACHE=${MINIMOD_EMU_CACHE:-$HOME/Library/Caches/mpc-minimod/emu}
+OUT=${MINIMOD_EMU_OUT:-$CACHE/out}
+FIRMWARE=${MINIMOD_FIRMWARE:-"/Users/jakubkolcar/Downloads/MPC Sample 1.3.0 Updater.app/Contents/Resources/Update.img"}
 CODENAME=deb13
 
 # Update.img partition offsets, from its PART table. Each is an XZ stream.
