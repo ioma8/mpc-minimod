@@ -48,16 +48,19 @@ class WavData:
         return self.samples.mean(axis=1)
 
 
-def _chunks(blob: bytes) -> list[tuple[str, bytes]]:
+def riff_chunks(blob: bytes, *, strict: bool = False) -> list[tuple[str, bytes]]:
     if blob[:4] != b"RIFF" or blob[8:12] != b"WAVE":
         raise ValueError("not a RIFF/WAVE file")
     out: list[tuple[str, bytes]] = []
     pos = 12
+    # MPC exports can omit metadata bytes from the RIFF size. Scan to EOF.
     n = len(blob)
     while pos + 8 <= n:
         fourcc = blob[pos : pos + 4].decode("latin-1")
         (size,) = struct.unpack("<I", blob[pos + 4 : pos + 8])
         start = pos + 8
+        if strict and start + size > n:
+            raise ValueError(f"truncated {fourcc!r} chunk")
         out.append((fourcc, blob[start : start + size]))
         pos = start + size + (size & 1)
     return out
@@ -65,7 +68,7 @@ def _chunks(blob: bytes) -> list[tuple[str, bytes]]:
 
 def read_wav(path: str | Path) -> WavData:
     blob = Path(path).read_bytes()
-    chunks = _chunks(blob)
+    chunks = riff_chunks(blob)
     fmt = None
     data = b""
     extras: dict[str, bytes] = {}
@@ -162,7 +165,7 @@ def read_pcm24_ints(path: str | Path) -> np.ndarray:
     integers, never through float64, or rounding breaks the equality.
     """
     blob = Path(path).read_bytes()
-    chunks = _chunks(blob)
+    chunks = riff_chunks(blob)
     fmt = None
     data = b""
     for fourcc, body in chunks:

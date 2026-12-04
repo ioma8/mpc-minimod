@@ -225,4 +225,4 @@ new automatically discovered scenario.
 - [SDK autonomous emulator loop](https://github.com/ioma8/mpc-sample-sdk/blob/main/docs/23-autonomous-development.md) — fast build → preload → test loop for agents
 - [`mod/README.md`](mod/README.md) — controls, anchors, build
 - [`tools/hpss/`](tools/hpss/) — Python reference implementations and WAV helpers
-- [`converter/`](converter/) — separate tool: project → per-pad stems
+- [`converter/`](converter/) — separate tool for converting MPC Sample projects to per-pad WAV stems, with a desktop GUI and GarageBand export. Start with the [converter README](converter/README.md).

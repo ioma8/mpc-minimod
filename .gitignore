@@ -17,6 +17,8 @@ analysis/
 # Generated output (stems, reports, experiment renders)
 out/
 out-*/
+/converter/project1/*-stems/
+/converter/project1/*-stems-*/
 
 # Scratch area: local probes, backups, the raw app binary
 ztmp/

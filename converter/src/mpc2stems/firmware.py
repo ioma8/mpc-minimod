@@ -217,7 +217,7 @@ class Lab:
         spool = shared / "mix.wav"
         self.ssh(f"""set -e
             wav={EXPORT_DIR}/Song.wav
-            for i in $(seq 1 180); do
+            for i in $(seq 1 1800); do
                 if test -s "$wav"; then
                     pid=$(systemctl show -p MainPID --value ac50)
                     if ! ls -l "/proc/$pid/fd" | grep -q " -> $wav$"; then
@@ -225,7 +225,7 @@ class Lab:
                         exit 0
                     fi
                 fi
-                sleep 1
+                sleep 0.1
             done
             echo 'Song export did not finish in the lab' >&2
             exit 1""", timeout=200)

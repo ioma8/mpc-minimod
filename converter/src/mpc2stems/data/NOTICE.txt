@@ -1,0 +1,6 @@
+GarageBand donor ProjectData and audio slot template
+
+The sample GarageBand donor project and audio-region slot bytes are derived from
+svedki/gb-mcp, test/fixtures/band/donor-five-regions.band and
+src/band/audio-slot-template.ts. Copyright (c) 2026 rafaqat, MIT License.
+See gb-mcp-MIT.txt in this directory.

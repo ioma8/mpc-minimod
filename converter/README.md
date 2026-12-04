@@ -14,10 +14,16 @@ uv run mpc2stems gui
 ```
 
 Choose the stock 1.4.0.8 updater ZIP and your `.xpj` project, then click
-**Render stems**. The window shows progress and enables **Open stems folder**
+**Render stems**. The window shows progress and enables **Open output folder**
 when separation is complete. It saves results beside the project in
 `<project>-stems`, adding a number if that folder already exists. The app
 uses the same firmware cache and boot kit as the command line.
+
+After rendering, **Create GarageBand project** saves a `.band` in the output
+folder, with each pad WAV on its own track starting at bar 1. The project uses
+the bundled GarageBand 10.4 template's tempo and starts with the metronome off.
+It embeds the per-pad WAVs. The firmware mix and optional mix-interaction stem
+stay in the output folder.
 
 ## Render with stock firmware 1.4
 

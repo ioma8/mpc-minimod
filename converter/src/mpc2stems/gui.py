@@ -5,6 +5,7 @@ from __future__ import annotations
 import signal
 import subprocess
 import sys
+import time
 import tkinter as tk
 from collections import deque
 from contextlib import suppress
@@ -23,6 +24,16 @@ def output_folder(project: Path) -> Path:
         return base
     for number in count(2):
         candidate = base.with_name(f"{base.name}-{number}")
+        if not candidate.exists() and not candidate.is_symlink():
+            return candidate
+
+
+def output_project(output: Path, project: Path) -> Path:
+    base = output / f"{project.stem}.band"
+    if not base.exists() and not base.is_symlink():
+        return base
+    for number in count(2):
+        candidate = output / f"{project.stem}-{number}.band"
         if not candidate.exists() and not candidate.is_symlink():
             return candidate
 
@@ -59,6 +70,10 @@ class Window:
         self.status = tk.StringVar(value=IDLE_MESSAGE)
         self.events: Queue[tuple[str, str]] = Queue()
         self.process: subprocess.Popen[str] | None = None
+        self.creating_project = False
+        self.render_stage: str | None = None
+        self.render_stage_since = 0.0
+        self.last_elapsed_update = 0
         self.output: Path | None = None
         self.closing = False
         self.pick_controls: list[ttk.Widget] = []
@@ -80,9 +95,14 @@ class Window:
         actions.grid(row=5, columnspan=2, sticky="ew")
         self.render_button = ttk.Button(actions, text="Render stems", command=self.start)
         self.render_button.pack(side="left")
-        self.open_button = ttk.Button(actions, text="Open stems folder", command=self.open_stems)
+        self.open_button = ttk.Button(actions, text="Open output folder", command=self.open_stems)
         self.open_button.pack(side="left", padx=(8, 0))
         self.open_button.state(["disabled"])
+        self.garageband_button = ttk.Button(
+            actions, text="Create GarageBand project", command=self.create_project,
+        )
+        self.garageband_button.pack(side="left", padx=(8, 0))
+        self.garageband_button.state(["disabled"])
 
         ttk.Label(panel, textvariable=self.status, wraplength=430).grid(
             row=6, columnspan=2, sticky="w", pady=(10, 0),
@@ -96,8 +116,9 @@ class Window:
             value.trace_add("write", self.selection_changed)
         self.refresh_button()
         root.update_idletasks()
-        root.minsize(480, root.winfo_reqheight())
-        root.geometry(f"610x{root.winfo_reqheight()}")
+        minimum_width = max(480, root.winfo_reqwidth())
+        root.minsize(minimum_width, root.winfo_reqheight())
+        root.geometry(f"{max(610, minimum_width)}x{root.winfo_reqheight()}")
         self.pick_controls[0].focus_set()
 
     def file_row(self, panel, row, label, value, filetypes) -> None:
@@ -124,15 +145,17 @@ class Window:
     def selection_changed(self, *_args) -> None:
         self.output = None
         self.open_button.state(["disabled"])
+        self.garageband_button.state(["disabled"])
         self.status.set(IDLE_MESSAGE)
         self.refresh_button()
 
     def refresh_button(self) -> None:
         ready = bool(self.updater.get().strip() and self.project.get().strip())
-        self.render_button.state(["!disabled" if ready and self.process is None else "disabled"])
+        idle = self.process is None and not self.creating_project
+        self.render_button.state(["!disabled" if ready and idle else "disabled"])
 
     def start(self) -> None:
-        if self.process is not None:
+        if self.process is not None or self.creating_project:
             return
         updater = Path(self.updater.get().strip()).expanduser()
         project = Path(self.project.get().strip()).expanduser()
@@ -161,6 +184,7 @@ class Window:
         self.output = output
         self.status.set("Starting stem separation…")
         self.open_button.state(["disabled"])
+        self.garageband_button.state(["disabled"])
         self.refresh_button()
         for widget in self.pick_controls:
             widget.state(["readonly" if isinstance(widget, ttk.Entry) else "disabled"])
@@ -176,14 +200,35 @@ class Window:
                 if event == "progress":
                     if not self.closing:
                         self.status.set(message)
+                        self.render_stage = message if message.startswith("Rendering ") else None
+                        self.render_stage_since = time.monotonic()
+                        self.last_elapsed_update = 0
+                elif event == "project-complete":
+                    self.finish_project(message, None)
+                    return
+                elif event == "project-failed":
+                    self.finish_project("", message)
+                    return
                 else:
                     self.finish(event, message)
                     return
         except Empty:
+            self.update_render_elapsed()
             self.root.after(70, self.poll)
+
+    def update_render_elapsed(self) -> None:
+        if self.closing or self.render_stage is None:
+            return
+        elapsed = int(time.monotonic() - self.render_stage_since)
+        if elapsed < 5 or elapsed - self.last_elapsed_update < 5:
+            return
+        self.last_elapsed_update = elapsed
+        duration = f"{elapsed}s" if elapsed < 60 else f"{elapsed // 60}m {elapsed % 60:02d}s"
+        self.status.set(f"{self.render_stage} ({duration} elapsed)")
 
     def finish(self, event: str, message: str) -> None:
         self.process = None
+        self.render_stage = None
         self.progress.stop()
         self.progress.grid_remove()
         if self.closing:
@@ -195,22 +240,80 @@ class Window:
         if event == "complete":
             self.status.set("Stem separation complete.")
             self.open_button.state(["!disabled"])
+            self.garageband_button.state(["!disabled"])
         else:
+            self.output = None
             self.status.set("Stem separation failed.")
             messagebox.showerror("Stem separation failed", message, parent=self.root)
+
+    def create_project(self) -> None:
+        if self.output is None or self.process is not None or self.creating_project:
+            return
+        source = self.output / "stems"
+        project = Path(self.project.get().strip()).expanduser()
+        destination = output_project(self.output, project)
+        self.creating_project = True
+        self.garageband_button.state(["disabled"])
+        self.render_button.state(["disabled"])
+        self.status.set("Creating the GarageBand project…")
+        for widget in self.pick_controls:
+            widget.state(["readonly" if isinstance(widget, ttk.Entry) else "disabled"])
+        self.progress.grid()
+        self.progress.start(12)
+
+        def build() -> None:
+            try:
+                from .garageband import create_garageband_project
+
+                result = create_garageband_project(source, project.stem, destination)
+            except Exception as exc:
+                self.events.put(("project-failed", str(exc)))
+            else:
+                self.events.put(("project-complete", str(result)))
+
+        Thread(target=build, daemon=True).start()
+        self.root.after(70, self.poll)
+
+    def finish_project(self, path: str, error: str | None) -> None:
+        self.creating_project = False
+        self.progress.stop()
+        self.progress.grid_remove()
+        if self.closing:
+            self.root.destroy()
+            return
+        for widget in self.pick_controls:
+            widget.state(["!disabled", "!readonly"])
+        self.refresh_button()
+        self.garageband_button.state(["!disabled"])
+        if error is not None:
+            self.status.set("GarageBand project creation failed.")
+            messagebox.showerror("Could not create GarageBand project", error or "Unknown error.", parent=self.root)
+        else:
+            self.status.set(f"GarageBand project created: {Path(path).name}")
 
     def open_stems(self) -> None:
         if self.output is None:
             return
         opener = "open" if sys.platform == "darwin" else "xdg-open"
         try:
-            subprocess.Popen([opener, str(self.output / "stems")])
+            subprocess.Popen([opener, str(self.output)])
         except OSError as exc:
-            messagebox.showerror("Could not open the stems folder", str(exc), parent=self.root)
+            messagebox.showerror("Could not open the output folder", str(exc), parent=self.root)
 
     def close(self) -> None:
-        if self.process is None:
+        if self.process is None and not self.creating_project:
             self.root.destroy()
+        elif self.creating_project:
+            if not self.closing and messagebox.askyesno(
+                "Project creation is in progress",
+                "Close after the GarageBand project finishes?",
+                parent=self.root,
+            ):
+                if not self.creating_project:
+                    self.root.destroy()
+                    return
+                self.closing = True
+                self.status.set("Finishing GarageBand project…")
         elif not self.closing and messagebox.askyesno(
             "Cancel stem separation?",
             "The converter is still rendering. Cancel and close the window?",
